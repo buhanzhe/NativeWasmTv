@@ -55,6 +55,8 @@ public final class ManagementActivity extends Activity {
 
     private static final int FILE_CHOOSER_REQUEST = 4601;
     private static final int SCREENSHOT_PERMISSION_REQUEST = 4602;
+    private static final int LOG_SAVE_REQUEST = 4603;
+    private String pendingLogDownload;
     private boolean screenshotPermissionPending;
     private boolean screenshotBusy;
     private volatile String screenshotPreviewData;
@@ -92,6 +94,7 @@ public final class ManagementActivity extends Activity {
         openPages.put(this, Boolean.TRUE);
         applySystemUiVisibility();
         managementUrl = getIntent().getStringExtra(EXTRA_URL);
+        if (savedInstanceState != null) pendingLogDownload = savedInstanceState.getString("logDownload");
         if (managementUrl == null || managementUrl.length() == 0) {
             finish();
             return;
@@ -172,6 +175,27 @@ public final class ManagementActivity extends Activity {
         settings.setAllowContentAccess(true);
         settings.setLoadWithOverviewMode(true);
         settings.setUseWideViewPort(true);
+        webView.setDownloadListener((url, userAgent, disposition, mime, length) -> {
+            if (!isLocalControlPage(url) || !"/api/logs".equals(Uri.parse(url).getPath())) return;
+            if (pendingLogDownload != null) return;
+            if (Build.VERSION.SDK_INT < 19) {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); }
+                catch (RuntimeException error) {
+                    Toast.makeText(this, "请在手机浏览器打开管理页保存日志", Toast.LENGTH_LONG).show();
+                }
+                return;
+            }
+            Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            save.addCategory(Intent.CATEGORY_OPENABLE);
+            save.setType("text/plain");
+            save.putExtra(Intent.EXTRA_TITLE, android.webkit.URLUtil.guessFileName(url, disposition, mime));
+            pendingLogDownload = url;
+            try { startActivityForResult(save, LOG_SAVE_REQUEST); }
+            catch (RuntimeException error) {
+                pendingLogDownload = null;
+                Toast.makeText(this, "无法打开文件保存器，请在手机浏览器保存日志", Toast.LENGTH_LONG).show();
+            }
+        });
         nativeDeviceBridge = new NativeDeviceBridge();
         webView.addJavascriptInterface(nativeDeviceBridge, "NtvDevice");
         webView.setWebChromeClient(Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
@@ -194,7 +218,8 @@ public final class ManagementActivity extends Activity {
                         ManagementActivity.this)) {
                     setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                 }
-                if (isLocalControlPage(url)) currentPageUrl = url;
+                // An attachment navigation must not become the renderer's recovery page.
+                if (isLocalControlPage(url) && !Uri.parse(url).getPath().startsWith("/api/")) currentPageUrl = url;
                 cancelLocalPointer();
                 // This bridge is only for our bundled touchpad, never a media website.
                 localPointerPage = isLocalControlPage(url)
@@ -421,7 +446,36 @@ public final class ManagementActivity extends Activity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle state) {
+        state.putString("logDownload", pendingLogDownload);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == LOG_SAVE_REQUEST) {
+            final String url = pendingLogDownload;
+            pendingLogDownload = null;
+            final Uri destination = data == null ? null : data.getData();
+            if (resultCode != RESULT_OK || destination == null || !isLocalControlPage(url)) return;
+            new Thread(() -> {
+                String message;
+                try {
+                    byte[] bytes = ManagementLogDownload.read(url);
+                    try (java.io.OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                        if (output == null) throw new java.io.IOException("No output stream");
+                        output.write(bytes);
+                    }
+                    message = "日志已保存";
+                } catch (Exception error) {
+                    AppLog.w("ManagementActivity", "Log export failed", error);
+                    message = "日志保存失败，请重试";
+                }
+                final String result = message;
+                runOnUiThread(() -> Toast.makeText(this, result, Toast.LENGTH_LONG).show());
+            }, "ntv-log-export").start();
+            return;
+        }
         if (requestCode != FILE_CHOOSER_REQUEST) {
             super.onActivityResult(requestCode, resultCode, data);
             return;
