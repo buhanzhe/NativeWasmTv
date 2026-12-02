@@ -22,7 +22,7 @@ final class JsonChannelPlaylist {
             String[] urls=new String[addresses.length()];
             for(int u=0;u<urls.length;u++) {
                 urls[u]=addresses.getString(u).trim();
-                if(urls[u].length()>16384||!STREAM.matcher(urls[u]).matches()
+                if(urls[u].length()>16384||(!STREAM.matcher(urls[u]).matches()&&!Channel.isLocalMediaUrl(urls[u]))
                         ||MulticastPlaylist.matches(urls[u])&&!MulticastPlaylist.valid(urls[u]))
                     throw new ControlRequestException(400,"频道 JSON 播放地址无效");
             }

@@ -624,6 +624,11 @@ function isLocalPlaylistLocation(location) {
   return /^(file|content):\/\//i.test(location) || location.charAt(0) === "/";
 }
 
+function isLocalMediaUrl(value) {
+  return /^file:\/\/\/(?!\/)[^\x00-\x1f<>"\\^`{}|?#]+$/i.test(value)
+    && !/%(?![0-9a-f]{2})|%00/i.test(value) && !/\/$/.test(value);
+}
+
 function playlistFormatError(source, line, value, reason) {
   var error = new Error("来源：" + (source.name || "频道来源") + (line ? " · 第 " + line + " 行" : "")
     + "\n错误内容：" + (value == null || value === "" ? "（空）" : value)
@@ -638,6 +643,7 @@ function playlistAddressProblem(value, sourceLocation) {
   if (/#genre#/i.test(text)) return "#genre# 是分组标记，应单独写成“分组名称,#genre#”，不能拼在地址后面";
   if (/^\[.*\]\(/.test(text)) return "请填写纯网址，不要粘贴 Markdown 的 [文字](网址) 格式";
   if (sourceLocation && isLocalPlaylistLocation(text)) return "";
+  if (!sourceLocation && /^file:/i.test(text)) return isLocalMediaUrl(text) ? "" : "请填写有效的本地媒体路径，例如 file:///storage/影片.mp4";
   if (/[\s<>"\\^`{}|]/.test(text)) return "网址包含空格或非法字符，请使用编码后的完整网址";
   if (/%(?![0-9a-f]{2})/i.test(text)) return "百分号后需要两位十六进制编码，例如空格应写为 %20";
   if (text.indexOf("#") !== text.lastIndexOf("#")) return "网址中包含重复的 # 分隔符";
@@ -852,6 +858,7 @@ function playlistAttribute(line, name) {
 
 function playlistStreamUrl(value, base) {
   var text = String(value || "").replace(/^\s+|\s+$/g, "");
+  if (isLocalMediaUrl(text)) return "file:" + text.substring(5);
   if (/^(https?|rtmps?|rtmpt|rtsp|rtp|udp|tvbus|sop|webview):\/\//i.test(text) ||
       /^ntv-plugin:\/\/local\/(bl|tvbox|folia|folia-full)\.jar(?:\?|$)/.test(text)) return text;
   if (!/^https?:\/\//i.test(base)) return "";
@@ -967,7 +974,7 @@ function parsePlaylistOnPhone(text, source) {
       continue;
     }
     // Ignore empty columns before an explicit URL, never commas inside its query.
-    value = value.replace(/^(?:,\s*)+(?=(?:https?|rtmps?|rtmpt|rtsp|rtp|udp|tvbus|sop|webview):\/\/)/i, "");
+    value = value.replace(/^(?:,\s*)+(?=(?:https?|rtmps?|rtmpt|rtsp|rtp|udp|tvbus|sop|webview|file):\/\/)/i, "");
     url = stream(value, i + 1, lines[i]);
     if (url)
       entries.push({
@@ -989,6 +996,8 @@ function canonicalPlaylistText(value) {
 }
 
 function canonicalPlaylistUrl(value) {
+  var local = String(value || "").trim();
+  if (isLocalMediaUrl(local)) return "file:" + local.substring(5).replace(/ /g, "%20");
   var text = String(value || "")
     .replace(/^webview:\/\//i, "")
     .replace(/#.*$/, "")

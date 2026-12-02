@@ -34,6 +34,11 @@ class Check {
    catch(ControlRequestException expected){ok(expected.status==400);}
   }
   Channel c=JsonChannelPlaylist.parse(new JSONArray().put(row()),"https://example.com/list")[0].channels[0];
+  String local="file:///storage/sdcard/0s9/AV/ars3.mp4", other="file:///storage/sdcard/0s9/AV/ARS3.mp4";
+  ok(JsonChannelPlaylist.parse(new JSONArray().put(row().put("urls",new JSONArray().put(local).put(other))),"")[0].channels[0].urls.length==2);
+  ok(!Channel.sameSourceUrl(local,other));
+  for(String bad:new String[]{"file:///", "file://server/video.mp4", "file:///storage/%00.mp4"})
+   try{JsonChannelPlaylist.parse(new JSONArray().put(row().put("urls",new JSONArray().put(bad))),"");throw new AssertionError();}catch(ControlRequestException expected){ok(expected.status==400);}
   ok(c.name.equals("CCTV-1 综合")&&c.number.equals("1")&&c.urls.length==2&&c.urls[0].contains("a%2Bb&x=1,2"));
   ok(c.radio&&c.logoUrl.endsWith("logo.png")&&c.subtitleUrls.length==1&&c.catchupDays()>=3);
   JSONArray many=new JSONArray();for(int i=0;i<80;i++)many.put("https://example.com/live/"+i);

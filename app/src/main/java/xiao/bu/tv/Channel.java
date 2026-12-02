@@ -126,6 +126,7 @@ final class Channel {
             return "";
         }
         String value = sourceUrl.trim();
+        if (isLocalMediaUrl(value)) return "file:" + value.substring(5).replace(" ", "%20");
         String lower = value.toLowerCase(Locale.US);
         if (lower.startsWith("webview://")) {
             value = value.substring("webview://".length());
@@ -153,6 +154,16 @@ final class Channel {
             value = value.substring(0, value.length() - 1);
         }
         return value.toLowerCase(Locale.US);
+    }
+
+    private static final java.util.regex.Pattern LOCAL_MEDIA_URL = java.util.regex.Pattern.compile(
+            "(?i)file:///(?!/)[^\\x00-\\x1f<>\"\\\\^`{}|?#]+");
+    private static final java.util.regex.Pattern INVALID_LOCAL_ESCAPE =
+            java.util.regex.Pattern.compile("(?i)%(?![0-9a-f]{2})|%00");
+
+    static boolean isLocalMediaUrl(String url) {
+        return url != null && !url.endsWith("/") && LOCAL_MEDIA_URL.matcher(url).matches()
+                && !INVALID_LOCAL_ESCAPE.matcher(url).find();
     }
 
     /**

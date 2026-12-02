@@ -846,6 +846,23 @@ test('carrier RTSP SMIL URLs retain their empty query in TXT, M3U and direct-sou
   assert.throws(() => c.cleanEpgUrls(), /节目单地址/);
 });
 
+test('local media paths survive TXT and M3U import and retain filename case', () => {
+  const c = browser('channels').context;
+  const source = {name:'本地影片', location:'file:///channels.txt'};
+  const local = 'file:///storage/sdcard/0s9/AV/ars3.mp4';
+  const upper = 'file:///storage/sdcard/0s9/AV/ARS3.mp4';
+  const parsed = c.parsePlaylistOnPhone('ars3a,' + local + '\nars3b,,' + upper, source);
+  assert.equal(parsed.warningCount, 0);
+  assert.deepEqual(Array.from(parsed.entries, e => e.url), [local, upper]);
+  const merged = c.mergePhoneEntries([parsed]);
+  assert.equal(merged.channels.length, 2);
+  const roundTrip = c.parsePlaylistOnPhone(c.buildMergedM3u(merged).text, source);
+  assert.deepEqual(Array.from(roundTrip.entries, e => e.url), [local, upper]);
+  for (const invalid of ['file://server/video.mp4', 'file:///', 'file:///storage/%00.mp4']) {
+    assert.notEqual(c.playlistAddressProblem(invalid, false), '');
+  }
+});
+
 test('playlist validation skips broken rows and keeps their original line in the warning', () => {
   const c = browser('channels').context;
   c.URL = URL;

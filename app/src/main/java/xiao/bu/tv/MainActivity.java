@@ -311,6 +311,30 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private static final int NUMERIC_CHANNEL_MAX_DIGITS = 4;
     private final WebChannelInfo webChannelInfo = new WebChannelInfo();
     private static final int LOCAL_PLAYLIST_PERMISSION_REQUEST = 4201;
+    private static final int LOCAL_MEDIA_PERMISSION_REQUEST = 4202;
+    private static final int LOCAL_MEDIA_DOCUMENT_REQUEST = 4203;
+    private static final String LOCAL_MEDIA_ACCESS = "local_media_access";
+    private LocalMediaRequest pendingLocalMedia;
+    private boolean localMediaPermissionDenied;
+
+    private final class LocalMediaRequest {
+        final Channel channel;
+        final String url;
+        final File file;
+        final int playbackRequest = playRequestId;
+        final int switchIntent = profileSwitchIntent;
+
+        LocalMediaRequest(Channel channel, String url) {
+            this.channel = channel;
+            this.url = Channel.canonicalSourceUrl(url);
+            file = new File(Uri.parse(this.url).getPath());
+        }
+
+        boolean isCurrent() {
+            return playbackRequest == playRequestId && switchIntent == profileSwitchIntent
+                    && !isFinishing();
+        }
+    }
 
     private static final int CAST_LOCAL_NETWORK_PERMISSION_REQUEST = 4205;
     private static final int WIFI_DIRECT_PERMISSION_REQUEST = 4206;
@@ -6426,6 +6450,72 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         return response.toString();
     }
 
+    private void playLocalMedia(LocalMediaRequest request) {
+        if (!request.isCurrent()) return;
+        if (request.file.isFile()) {
+            try (FileInputStream ignored = new FileInputStream(request.file)) {
+                startLocalMedia(request, request.url);
+                return;
+            } catch (IOException | SecurityException error) {
+                AppLog.w(TAG, "Cannot read local media " + request.file, error);
+            }
+        }
+        SharedPreferences access = getSharedPreferences(LOCAL_MEDIA_ACCESS, MODE_PRIVATE);
+        String path = request.file.getPath();
+        String saved = access.getString(path, null);
+        if (saved != null) {
+            Uri document = Uri.parse(saved);
+            try (android.content.res.AssetFileDescriptor input =
+                         getContentResolver().openAssetFileDescriptor(document, "r")) {
+                if (input != null) {
+                    startLocalMedia(request, saved);
+                    return;
+                }
+            } catch (IOException | SecurityException error) {
+                AppLog.w(TAG, "Cannot read authorized local media " + request.file, error);
+            }
+            access.edit().remove(path).apply();
+        }
+        if (pendingLocalMedia != null) {
+            showLocalMediaUnavailable(request, "请完成当前本地文件授权后重试");
+            return;
+        }
+        cancelCustomSourceTimeout();
+        if (Build.VERSION.SDK_INT >= 23 && Build.VERSION.SDK_INT <= 32 && !localMediaPermissionDenied
+                && checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingLocalMedia = request;
+            updateLoadingStatus("等待授权读取本地媒体");
+            requestPermissions(new String[] { Manifest.permission.READ_EXTERNAL_STORAGE }, LOCAL_MEDIA_PERMISSION_REQUEST);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 19) {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try {
+                pendingLocalMedia = request;
+                updateLoadingStatus("请选择本地媒体文件：" + request.file.getName());
+                startActivityForResult(picker, LOCAL_MEDIA_DOCUMENT_REQUEST);
+                Toast.makeText(this, "请选择 " + request.file.getName(), Toast.LENGTH_LONG).show();
+                return;
+            } catch (android.content.ActivityNotFoundException error) {
+                pendingLocalMedia = null;
+            }
+        }
+        showLocalMediaUnavailable(request, "无法读取本地媒体，请检查设备上的路径和读取权限");
+    }
+
+    private void startLocalMedia(LocalMediaRequest request, String url) {
+        scheduleCustomSourceTimeout(request.channel, request.playbackRequest);
+        startResolvedPlayer(request.channel, url, true);
+    }
+
+    private void showLocalMediaUnavailable(LocalMediaRequest request, String message) {
+        cancelCustomSourceTimeout();
+        abortChannelSwitchAnimation();
+        hideLoading();
+        showChannelBar(request.channel.name, message);
+    }
+
     @SuppressLint("NewApi")
     private void ensureLocalPlaylistPermission(JSONArray sources) throws IOException {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M
@@ -6472,6 +6562,20 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
             int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == LOCAL_MEDIA_PERMISSION_REQUEST) {
+            LocalMediaRequest request = pendingLocalMedia;
+            pendingLocalMedia = null;
+            localMediaPermissionDenied = grantResults.length == 0
+                    || grantResults[0] != PackageManager.PERMISSION_GRANTED;
+            if (request != null && request.isCurrent()) {
+                if (localMediaPermissionDenied) {
+                    showLocalMediaUnavailable(request, "未授权读取本地媒体，再次选择频道可打开文件选择器");
+                } else {
+                    playLocalMedia(request);
+                }
+            }
+            return;
+        }
         if (requestCode == WIFI_DIRECT_PERMISSION_REQUEST) {
             wifiDirectPermissionRequestInFlight = false;
             boolean granted = grantResults.length > 0
@@ -8979,6 +9083,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         networkWarmHealthySince=0;
         if(channelNetworkWarmup!=null)channelNetworkWarmup.foreground(configuredUrl);
+        if (directCustomSource && Channel.isLocalMediaUrl(configuredUrl)) {
+            playLocalMedia(new LocalMediaRequest(channel, configuredUrl));
+            return;
+        }
         if (TvbusPlugin.matches(configuredUrl)) {
             if (tvbusPlugin == null) tvbusPlugin = new TvbusPlugin(this);
             final String tvbusSourceId = channel == quickChannel ? "" : currentGroup().playlistSourceId;
@@ -9613,6 +9721,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         // App-to-app casting carries IJK-specific transport options.
         if (isNtVCastSource(streamUrl)) return 0;
         if (PLAYER_ENGINE_SYSTEM.equals(playerEngine)) return channel.radio||isExplicitAudioSource(streamUrl) ? 2 : 1;
+        // The framework honors document-provider descriptor offsets.
+        if (streamUrl.startsWith("content://")) return channel.radio ? 2 : 1;
         if (continuousTsEnabled && !forceSoftwareDecode && !DECODE_MODE_SOFTWARE.equals(decodeMode)
                 && !channel.radio && catchupProgram==null && isHttpHlsSource(streamUrl)
                 && proxy!=null && !proxy.finiteMedia()) return 1;
@@ -9720,7 +9830,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         // detaching it during its first frame can wedge old Adreno UI drivers.
         // Use Stagefright directly for MP4; an explicit software choice stays IJK.
         if (sdkInt > Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1 || streamUrl == null
-                || !(streamUrl.startsWith("http://") || streamUrl.startsWith("https://"))) return false;
+                || !(streamUrl.startsWith("http://") || streamUrl.startsWith("https://")
+                        || Channel.isLocalMediaUrl(streamUrl))) return false;
         String path = Uri.parse(streamUrl).getPath();
         return path != null && path.toLowerCase(Locale.US).endsWith(".mp4");
     }
@@ -9960,6 +10071,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         Uri.parse(streamUrl).getPath())) {
                     systemPlayer.setDataSource(input.getFD(), 0L, input.getChannel().size());
                 }
+            } else if (streamUrl.startsWith("content://")) {
+                systemPlayer.setDataSource(this, Uri.parse(streamUrl));
             } else if(legacyTs) {
                 nextPlayer.setDataSource(this,Uri.parse(proxy.legacyTsUrl(streamUrl)),LegacyTsStream.playerHeaders());
             } else nextPlayer.setDataSource(proxy == null ? streamUrl : hls
@@ -11010,7 +11123,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         // encrypted and HTTPS HLS retain the compatibility proxy for native profiles
         // without crypto/TLS protocols.
         acquireMulticastPlayback(streamUrl);
-        boolean directDataSource = isNativeStreamingSource(streamUrl) || streamUrl.startsWith("file:")
+        boolean localDataSource = streamUrl.startsWith("file:") || streamUrl.startsWith("content://");
+        boolean directDataSource = isNativeStreamingSource(streamUrl) || localDataSource
                 || directHttpMedia && streamUrl.equals(liteMsePlaybackUrl)
                 || (directHttpMedia && streamUrl.startsWith("http://")
                     && (proxy == null || channel.radio || directLiveHls));
@@ -11031,9 +11145,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         // Pin the current rendition during handoff: sequence numbers need not
         // align between different variants selected from a master playlist.
-        nextPlayer.setDataSource(handoffPlaylist != null && proxy != null
-                ? proxy.playerHlsUrl(handoffPlaylist) : directDataSource ? streamUrl
-                : directHttpMedia ? proxy.mediaUrl(streamUrl) : proxy.playerHlsUrl(streamUrl));
+        if (localDataSource) nextPlayer.setDataSource(this, Uri.parse(streamUrl));
+        else nextPlayer.setDataSource(handoffPlaylist != null && proxy != null
+                    ? proxy.playerHlsUrl(handoffPlaylist) : directDataSource ? streamUrl
+                    : directHttpMedia ? proxy.mediaUrl(streamUrl) : proxy.playerHlsUrl(streamUrl));
         logChannelSwitchStage(sourceRequestId, "player-open-requested");
         showChannelBar(channel.name, "直播播放中");
         prepareIjkPlayerAfterRelease(nextPlayer, sourceRequestId);
@@ -18093,6 +18208,26 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
+        if (request == LOCAL_MEDIA_DOCUMENT_REQUEST) {
+            super.onActivityResult(request, result, data);
+            LocalMediaRequest media = pendingLocalMedia;
+            pendingLocalMedia = null;
+            if (media == null || !media.isCurrent()) return;
+            Uri selected = result == RESULT_OK && data != null ? data.getData() : null;
+            if (selected == null || !"content".equals(selected.getScheme())) {
+                showLocalMediaUnavailable(media, "未选择本地媒体文件");
+                return;
+            }
+            try {
+                getContentResolver().takePersistableUriPermission(selected, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getSharedPreferences(LOCAL_MEDIA_ACCESS, MODE_PRIVATE).edit()
+                        .putString(media.file.getPath(), selected.toString()).apply();
+            } catch (SecurityException error) {
+                AppLog.w(TAG, "Local media grant is limited to this session", error);
+            }
+            startLocalMedia(media, selected.toString());
+            return;
+        }
         if(jarChannelRuntime!=null&&jarChannelRuntime.fileResult(request,result,data))return;
         super.onActivityResult(request,result,data);
     }
