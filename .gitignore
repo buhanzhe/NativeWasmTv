@@ -354,3 +354,5 @@ tools/
 !/tests/webview-fragment-import.test.py
 !/tests/huya-clean-userscript.test.js
 !/tests/hls-player-disconnect.test.py
+
+!/tests/remote-seek.test.py

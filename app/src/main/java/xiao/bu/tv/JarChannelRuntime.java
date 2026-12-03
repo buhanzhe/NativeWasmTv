@@ -19,6 +19,7 @@ final class JarChannelRuntime {
         boolean current();
         default void ready() { }
         default void playVod(String url, JSONObject headers) { play(url); }
+        default void stopVod() { }
     }
     static final class PlaybackReport {
         final Object session;
@@ -33,7 +34,10 @@ final class JarChannelRuntime {
     private ChannelPlugin plugin;
     private View view;
     private boolean playingVod;
-    private View hiddenHostVideo;
+    private boolean showVodControlsOnStart = true;
+    private String vodTitle="";
+    private boolean blockHostChannelClick;
+    private boolean hostVideoHidden;
     private int hostVideoVisibility;
     private int generation;
     private boolean destroyed;
@@ -52,7 +56,7 @@ final class JarChannelRuntime {
             try {
                 JarChannelSource spec=new JarChannelSource(source);
                 File jar=spec.installed.isEmpty() ? download(spec) : InstalledPlugins.installed(context,spec.installed);
-                if (jar==null) throw new IOException("请先在管理网页安装频道插件");
+                if (jar==null) throw new IOException("本机未找到该频道插件，请重新导入插件订阅");
                 JSONObject info=InstalledPlugins.metadata(jar,spec.installed);
                 ClassLoader loader=InstalledPlugins.loader(context,jar);
                 Class<? extends ChannelPlugin> type=loader.loadClass(info.getString("entry")).asSubclass(ChannelPlugin.class);
@@ -76,6 +80,7 @@ final class JarChannelRuntime {
                                     public void hide() { controls.hide(); }
                                     public boolean visible() { return controls.visible(); }
                                     public boolean surfaceGesture(android.view.MotionEvent event) { return controls.handleSurfaceGesture(event); }
+                                    public boolean remoteKey(android.view.KeyEvent event) { return controls.remoteKey(event); }
                                     public void dispose() { controls.hide(); }
                                 };
                             }
@@ -109,8 +114,20 @@ final class JarChannelRuntime {
                                     public boolean isCancelled() { return host.isCancelled(); }
                                 });
                             }
-                            public void playVod(String url, JSONObject headers) {
+                            public boolean reportsVodPlaybackFailures() { return true; }
+                            public boolean stopVod() {
+                                if (token != generation || !callback.current() || !resumeFromVod()) return false;
+                                callback.stopVod();
+                                return true;
+                            }
+                            public void playVod(String url, JSONObject headers) { playVod(url,headers,""); }
+                            public void playVod(String url, JSONObject headers, String title) {
+                                playVod(url, headers, title, true);
+                            }
+                            public void playVod(String url, JSONObject headers, String title, boolean showControlsOnStart) {
                                 if(token!=generation||!callback.current()||view==null) return;
+                                vodTitle=title==null?"":title.trim();
+                                showVodControlsOnStart=showControlsOnStart;
                                 playingVod=true;
                                 view.setVisibility(View.GONE);
                                 hideHostVideo(false);
@@ -139,6 +156,7 @@ final class JarChannelRuntime {
                         });
                         if(content==null||content.getParent()!=null)throw new IOException("插件界面无效");
                         plugin=incoming;view=content;
+                        blockHostChannelClick=info.optBoolean("blockHostChannelClick",false);
                         // Above media/artwork/browser, below subtitle, HUD and channel menus.
                         root.addView(content,Math.min(3,root.getChildCount()),new FrameLayout.LayoutParams(-1,-1));
                         if (incoming instanceof ChannelPlugin.NativePage) hideHostVideo(true);
@@ -164,6 +182,7 @@ final class JarChannelRuntime {
         callback=null;
         clearPlaybackReport();
         playingVod=false;
+        blockHostChannelClick=false;
         hideHostVideo(false);
         if(browserProfile!=null){browserProfile.dispose();browserProfile=null;}
         browser=null;
@@ -189,11 +208,67 @@ final class JarChannelRuntime {
         JarBrowserViewport.apply(browser,resolution,pageScale);
     }
     boolean visible(){return view!=null&&view.isShown();}
+    boolean showsNativePage(){return visible()&&plugin instanceof ChannelPlugin.NativePage&&!playingVod;}
+    boolean blocksHostChannelClick(){return blockHostChannelClick&&plugin!=null&&callback!=null&&callback.current();}
     PlaybackReport playbackReport(){return visible()&&callback!=null&&callback.current()?playbackReport:null;}
     private void clearPlaybackReport(){
         if(playbackReport==null)return;
         playbackReport=null;
         if(context instanceof MainActivity)((MainActivity)context).clearPluginPlaybackDiagnostics();
+    }
+    boolean playingVod() { return playingVod && view != null; }
+    boolean suppressVodStartupControls() { return playingVod() && !showVodControlsOnStart; }
+    String vodTitle() { return playingVod ? vodTitle : ""; }
+    boolean showVodEpisodes() {
+        if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return false;
+        try {
+            return ((ChannelPlugin.NativePage) plugin).showEpisodes();
+        } catch (LinkageError oldPlugin) {
+            return false;
+        }
+    }
+    boolean hasVodRoutes() {
+        if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return false;
+        try { return ((ChannelPlugin.NativePage) plugin).hasPlaybackRoutes(); }
+        catch (LinkageError oldPlugin) { return false; }
+    }
+    void showVodRoutes() {
+        if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return;
+        try { ((ChannelPlugin.NativePage) plugin).showPlaybackRoutes(); }
+        catch (LinkageError oldPlugin) { }
+    }
+    Boolean vodFavoriteState() {
+        if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return null;
+        try { return ((ChannelPlugin.NativePage) plugin).playbackFavoriteState(); }
+        catch (LinkageError oldPlugin) { return null; }
+    }
+    void toggleVodFavorite() {
+        if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return;
+        try { ((ChannelPlugin.NativePage) plugin).togglePlaybackFavorite(); }
+        catch (LinkageError oldPlugin) { }
+    }
+    boolean continueVodPlayback() {
+        if (!playingVod() || callback == null || !callback.current()
+                || !(plugin instanceof ChannelPlugin.NativePage)) return false;
+        ChannelPlugin.NativePage page = (ChannelPlugin.NativePage) plugin;
+        try {
+            try { return page.continueVodPlayback(); }
+            catch (AbstractMethodError | NoSuchMethodError olderPlugin) { page.onVodPlaybackCompleted(); }
+        } catch (RuntimeException | LinkageError error) {
+            AppLog.w("JarChannel", "Plugin playback completion callback", error);
+        }
+        return false;
+    }
+    boolean returnFromFailedVod(String reason) {
+        if (!playingVod || view == null || callback == null || !callback.current() || !(plugin instanceof ChannelPlugin.NativePage)) {
+            return false;
+        }
+        try {
+            return ((ChannelPlugin.NativePage) plugin).onVodPlaybackFailed(reason) && resumeFromVod();
+        } catch (RuntimeException | LinkageError error) {
+            xiao.bu.tv.AppLog.w("JarChannel", "Plugin playback failure callback", error);
+            return false;
+        }
     }
     boolean resumeFromVod() {
         if (!playingVod || view==null) return false;
@@ -204,18 +279,12 @@ final class JarChannelRuntime {
         return true;
     }
     private void hideHostVideo(boolean hidden) {
-        if (hidden) {
-            if (hiddenHostVideo != null) return;
-            View output = root.findViewById(R.id.video_surface);
-            if (output == null) return;
-            hiddenHostVideo = output;
-            hostVideoVisibility = output.getVisibility();
-            // KitKat can keep the previous Surface buffer above a native plugin.
-            output.setVisibility(View.INVISIBLE);
-        } else if (hiddenHostVideo != null) {
-            hiddenHostVideo.setVisibility(hostVideoVisibility);
-            hiddenHostVideo = null;
-        }
+        if (hostVideoHidden == hidden) return;
+        View output = root.findViewById(R.id.video_surface);
+        if (output == null) return;
+        if (hidden) hostVideoVisibility = output.getVisibility();
+        hostVideoHidden = hidden;
+        output.setVisibility(hidden ? View.INVISIBLE : hostVideoVisibility);
     }
     boolean goBackIfPossible(){
         if(visible()&&plugin instanceof ChannelPlugin.NativePage) {

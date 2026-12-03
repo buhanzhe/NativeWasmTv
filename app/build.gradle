@@ -45,7 +45,7 @@ if (embeddedUjsChecks) {
 }
 def configuredTargetSdk = 25
 def configuredVersionCode = project.hasProperty('versionCodeOverride')
-        ? Integer.parseInt(project.property('versionCodeOverride').toString()) : 11
+        ? Integer.parseInt(project.property('versionCodeOverride').toString()) : 12
 if (releaseSigningAvailable) {
     releaseSigningInfo.withInputStream { releaseSigningProperties.load(it) }
     ['alias', 'storePassword', 'keyPassword'].each { propertyName ->
