@@ -1,0 +1,3 @@
+#EXTM3U
+#EXTINF:-1 group-title="视频",文件浏览
+https://example.com/file-browser.jar?sha256=1a45fa94d7b4372ba9f2af888ae470fd9ed520398ac2e6586ff163fc42be2ed4

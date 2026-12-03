@@ -24,7 +24,7 @@ final class ChannelFilePicker {
         intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType(type==null||type.isEmpty()?"*/*":type);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if(android.os.Build.VERSION.SDK_INT>=18)intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
-        try{activity.startActivityForResult(Intent.createChooser(intent,"选择音乐或歌词文件"),REQUEST);}
+        try{activity.startActivityForResult(Intent.createChooser(intent,"选择文件"),REQUEST);}
         catch(android.content.ActivityNotFoundException error){cancel();}
     }
     boolean result(int request,int result,Intent data) {

@@ -23,6 +23,7 @@
 - [使用指南](docs/user-guide.md)：遥控器、触摸、网页管理、频道密码、回看与常见问题。
 - [构建与内核说明](docs/building.md)：源码构建、安装包区别、签名、升级清单与站点脚本。
 - [投屏接收端说明](docs/receiver-only.md) · [CJS 插件开发](docs/cjs-plugin.md)。
+- [文件浏览插件](plugins/file-browser/README.md)：本机、USB 存储和局域网 SMB 视频，支持流式边读边播。
 
 普通三包可独立构建，不需要私有 `browser-core`；Windows 可运行 `build-release.bat`。bro 与全量包缺少授权内核或签名不匹配时自动跳过，详见构建文档。
 
