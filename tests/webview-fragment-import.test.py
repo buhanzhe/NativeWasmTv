@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory() as folder:
         source = Path(os.environ.get('CHANNEL_SOURCE', str(src/name))) if name == 'Channel.java' else src/name
         (tmp/name).write_text(source.read_text(encoding='utf-8'),encoding='utf-8')
     (tmp/'PlaylistManager.java').write_text(harness,encoding='utf-8')
+    # These fixtures have no JAR channels. The Android Uri dependency stays outside this parser test.
+    (tmp/'JarChannelSource.java').write_text('package xiao.bu.tv; class JarChannelSource { static boolean matches(String value) { return false; } }', encoding='utf-8')
     (tmp/'ChannelCatalog.java').write_text('package xiao.bu.tv;class ChannelCatalog {static final int SOURCE_CUSTOM=3;static class Group {String title;Channel[] channels;Group(String t,int s,Channel[] c){title=t;channels=c;}}}',encoding='utf-8')
     jdk = Path(os.environ['JAVA_HOME'])/'bin'
     subprocess.run([str(jdk/'javac.exe'),'-encoding','UTF-8','-d',folder,*map(str,tmp.glob('*.java'))],check=True)

@@ -1,1 +1,2 @@
 /app/src/main/assets/fonts/license/** -text -whitespace
+/plugins/file-browser/LICENSE-* -whitespace

@@ -11,7 +11,7 @@ def method(start, end):
     return src[src.index(start):src.index(end, src.index(start))]
 
 methods = method('    private void switchBrowsingChannel(', '    private void cancelPendingChannelListSelection(')
-methods += method('    private void finishPhoneSurfaceSwipe()', '    private boolean isTelevisionDevice()')
+methods += method('    private void finishPhoneSurfaceSwipe()', '    boolean isTelevisionDevice()')
 methods += method('    private boolean isWaitingForIncomingFrame(', '    private void animateSourceSwitch(')
 methods += method('    private int profileSwitchIntent;', '    private void startChannelAfterProfile(')
 

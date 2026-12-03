@@ -21,7 +21,7 @@ class ReleaseGateCheck {
  @SuppressWarnings("unchecked") static <E extends Throwable> void nativeThrow(Throwable error) throws E {throw (E)error;}
  static class SurfaceHolder {}
  static class VideoView {SurfaceHolder getVideoSurfaceHolder(){return null;}Object getVideoSurface(){return null;}}
- VideoView videoView=new VideoView();String lastSystemPlaybackError="";void releasePlayer(boolean keep){player=null;}void hideLoading(){}void showChannelBar(String n,String s){}static class Channel {String name="";}Channel currentChannel(){return new Channel();}
+ VideoView videoView=new VideoView();String lastSystemPlaybackError="";void releasePlayer(boolean keep){player=null;}void hideLoading(){}String playbackNotice="";void showPlaybackNotice(String message){playbackNotice=message;}static class Channel {String name="";}Channel currentChannel(){return new Channel();}
  static class IjkMediaPlayer {int prepares;boolean fail;public void prepareAsync(){prepares++;if(fail)throw new IllegalStateException("prepare failed");}}
  static class Ui {Map<Runnable,Long> timers=new LinkedHashMap<>();void postDelayed(Runnable r,long d){timers.put(r,SystemClock.now+d);}void removeCallbacks(Runnable r){timers.remove(r);}void advance(long delta){SystemClock.now+=delta;for(Runnable r:new ArrayList<>(timers.keySet()))if(timers.get(r)<=SystemClock.now){timers.remove(r);r.run();}}}
  static String TAG="test";Ui channelBar=new Ui();IjkMediaPlayer player;int playRequestId=1;boolean finishing;
@@ -52,7 +52,7 @@ class ReleaseGateCheck {
   a=new ReleaseGateCheck();system=new AndroidMediaPlayer();system.fail=true;a.player=system;a.playerReleaseComplete.countDown();a.prepareSystemPlayerAfterRelease(system,1);check(PlaybackErrorReporting.calls==2&&!a.lastSystemPlaybackError.isEmpty());
   a=new ReleaseGateCheck();system=new AndroidMediaPlayer();system.nativeIoFailure=true;a.player=system;
   a.playerReleaseComplete.countDown();a.prepareSystemPlayerAfterRelease(system,1);
-  check(PlaybackErrorReporting.calls==3&&a.player==null&&!a.lastSystemPlaybackError.isEmpty());
+  check(PlaybackErrorReporting.calls==3&&a.player==null&&!a.lastSystemPlaybackError.isEmpty()&&a.lastSystemPlaybackError.equals(a.playbackNotice));
   System.out.println("PASS release/prepare races and checked IOException from native MediaPlayer");
  }
 }'''.replace('METHODS',methods)
