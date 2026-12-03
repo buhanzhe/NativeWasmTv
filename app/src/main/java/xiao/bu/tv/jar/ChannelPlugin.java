@@ -40,6 +40,9 @@ public interface ChannelPlugin {
         default boolean reportsVodPlaybackFailures() { return false; }
         default boolean stopVod() { return false; }
         default void playVod(String url, JSONObject headers, String title) { playVod(url, headers); }
+        default void playVod(String url, JSONObject headers, String title, boolean showControlsOnStart) {
+            playVod(url, headers, title);
+        }
         JSONObject python(JSONObject request) throws Exception;
         void javascript(String source, ScriptHost host) throws Exception;
     }
@@ -62,6 +65,9 @@ public interface ChannelPlugin {
         default void episodes() { }
         default boolean hasRoutes() { return false; }
         default void routes() { }
+        /** Null when the current video cannot be saved. */
+        default Boolean favoriteState() { return null; }
+        default void toggleFavorite() { }
         default String quality() { return ""; }
         default org.json.JSONArray trackOptions() { return new org.json.JSONArray(); }
         default void selectTrack(String id) { }
@@ -85,9 +91,18 @@ public interface ChannelPlugin {
         void setActive(boolean active);
         /** Return true to handle the error after the host restores this page. */
         default boolean onVodPlaybackFailed(String reason) { return false; }
+        /** Called when the host player reaches the natural end of a finite video. */
+        default void onVodPlaybackCompleted() { }
+        /** Return true when starting the next episode without showing completion controls. */
+        default boolean continueVodPlayback() {
+            onVodPlaybackCompleted();
+            return false;
+        }
         default boolean showEpisodes() { return false; }
         default boolean hasPlaybackRoutes() { return false; }
         default void showPlaybackRoutes() { }
+        default Boolean playbackFavoriteState() { return null; }
+        default void togglePlaybackFavorite() { }
     }
     View create(Context context, ClassLoader resources, JSONObject config, Host host) throws Exception;
     void update(long positionMs, boolean playing);

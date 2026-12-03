@@ -8,10 +8,9 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.Typeface;
 import android.graphics.LinearGradient;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.LayerDrawable;
-import android.graphics.drawable.ClipDrawable;
 import android.media.AudioManager;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -30,6 +29,7 @@ import org.json.JSONObject;
 
 /** Owns the whole touch sequence while visible; no gesture reaches the player. */
 final class VideoControlsOverlay extends FrameLayout {
+    private static final long CONTROLS_TIMEOUT_MS = 3000L;
     interface Playback extends xiao.bu.tv.jar.ChannelPlugin.PlayerControls {
         boolean playing();
         boolean completed();
@@ -50,7 +50,7 @@ final class VideoControlsOverlay extends FrameLayout {
     private final Activity activity;
     private final xiao.bu.tv.jar.ChannelPlugin.PlayerControls playback;
     private final boolean touchAdjustments;
-    private final Icon toggle, rewind, forward;
+    private final Icon toggle, rewind, forward, favorite;
     private final LinearLayout controlBar;
     private android.graphics.Bitmap glassImage;
     private GradientDrawable glassTint;
@@ -79,9 +79,6 @@ final class VideoControlsOverlay extends FrameLayout {
     };
     private final Runnable dismiss = new Runnable() { public void run() {
         if (remoteSeek.active() || dragging || trackDialog != null) return;
-        if (playback.completed() || !playback.playing() && !playback.loading()
-                || speedOptions.getVisibility() == VISIBLE) return;
-        if (playback.loading()) { postDelayed(this,1000L); return; }
         hide();
     } };
     private final Runnable tick = new Runnable() {
@@ -89,7 +86,7 @@ final class VideoControlsOverlay extends FrameLayout {
             if (getVisibility() != VISIBLE) return;
             refresh();
             removeCallbacks(this);
-            if (!playback.completed()) postDelayed(this, 500L);
+            postDelayed(this, 500L);
         }
     };
 
@@ -148,38 +145,60 @@ final class VideoControlsOverlay extends FrameLayout {
         title = label(playback.title(), 42);
         title.getPaint().setSubpixelText(true);
         title.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        title.setSingleLine(true); title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         metadata.addView(title,new LinearLayout.LayoutParams(0,dp(66),1));
         returnLive=label("回到直播",13);returnLive.setContentDescription("回到直播");
         metadata.addView(returnLive,new LinearLayout.LayoutParams(dp(100),dp(44)));
         returnLive.setOnClickListener(v->{if(playback instanceof Playback)((Playback)playback).live();});
         returnLive.setVisibility(GONE); styleControl(returnLive);
+        favorite = new Icon(owner, "favorite");
+        favorite.setContentDescription("收藏");
+        favorite.setVisibility(GONE);
+        styleControl(favorite);
+        LinearLayout.LayoutParams favoriteBounds = new LinearLayout.LayoutParams(dp(46), dp(44));
+        favoriteBounds.rightMargin = dp(8);
+        metadata.addView(favorite, favoriteBounds);
+        favorite.setOnClickListener(v -> {
+            if (favorite.getVisibility() != VISIBLE) return;
+            try { playback.toggleFavorite(); }
+            catch (LinkageError olderPlugin) { }
+            refreshFavorite();
+            arm();
+        });
         quality=label("",18);quality.setPadding(dp(8),dp(2),dp(8),dp(2));
         GradientDrawable badge=new GradientDrawable();badge.setColor(0x224c5a63);badge.setCornerRadius(dp(5));badge.setStroke(Math.max(1,dp(1)),0x99ffffff);
         quality.setBackgroundDrawable(badge);metadata.addView(quality,new LinearLayout.LayoutParams(-2,dp(28)));
         controlBar.addView(metadata);
         LinearLayout timeline=new LinearLayout(owner);timeline.setGravity(Gravity.CENTER_VERTICAL);
         time=label("",22);remaining=label("",22);
-        time.setTypeface(android.graphics.Typeface.MONOSPACE);remaining.setTypeface(android.graphics.Typeface.MONOSPACE);
+        time.setTypeface(Typeface.MONOSPACE);remaining.setTypeface(Typeface.MONOSPACE);
         timeline.addView(time,new LinearLayout.LayoutParams(dp(82),dp(42)));
         feedback = label("",14);
         LayoutParams hint = new LayoutParams(dp(180),dp(32),Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
         hint.bottomMargin=dp(260);addView(feedback,hint);
-        seek = new SeekBar(owner);
+        seek = new SeekBar(owner) {
+            private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final RectF trackBounds = new RectF();
+
+            @Override protected synchronized void onDraw(Canvas canvas) {
+                float left = getPaddingLeft(), right = getWidth() - getPaddingRight();
+                if (right <= left) return;
+                float center = getHeight() / 2f;
+                float halfTrack = dp(6) / 2f;
+                float position = left + (right - left) * getProgress() / getMax();
+                trackBounds.set(left, center - halfTrack, right, center + halfTrack);
+                trackPaint.setColor(0x66ffffff);
+                canvas.drawRoundRect(trackBounds, halfTrack, halfTrack, trackPaint);
+                trackPaint.setColor(0xffffffff);
+                if (position > left) {
+                    trackBounds.right = position;
+                    canvas.drawRoundRect(trackBounds, halfTrack, halfTrack, trackPaint);
+                }
+                canvas.drawCircle(position, center, dp(7), trackPaint);
+            }
+        };
         seek.setMax(1000);
-        android.graphics.drawable.Drawable track = new ThinTrack(0x66ffffff,dp(6));
-        android.graphics.drawable.Drawable fill = new ThinTrack(0xffffffff,dp(6));
-        LayerDrawable progress = new LayerDrawable(new android.graphics.drawable.Drawable[] {
-                track, new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL) });
-        progress.setId(0, android.R.id.background); progress.setId(1, android.R.id.progress);
-        seek.setProgressDrawable(progress);
-        GradientDrawable thumb = new GradientDrawable(); thumb.setShape(GradientDrawable.OVAL);
-        thumb.setColor(0xffffffff); thumb.setSize(dp(14), dp(14)); seek.setThumb(thumb);
-        // Before Jelly Bean the track bounds also depend on thumb height.
-        // Leave room for the 14dp thumb, otherwise those bounds become inverted.
-        int seekPadding = dp(10);
-        seek.setThumbOffset(dp(7)); seek.setPadding(dp(7), seekPadding, dp(7), seekPadding);
-        if (android.os.Build.VERSION.SDK_INT >= 21) seek.setSplitTrack(false);
+        seek.setPadding(dp(9), 0, dp(9), 0);
+        if (android.os.Build.VERSION.SDK_INT >= 17) seek.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         timeline.addView(seek,new LinearLayout.LayoutParams(0,dp(42),1));
         timeline.addView(remaining,new LinearLayout.LayoutParams(dp(96),dp(42)));
         controlBar.addView(timeline);
@@ -239,6 +258,7 @@ final class VideoControlsOverlay extends FrameLayout {
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onStartTrackingTouch(SeekBar bar) { cancelRemoteSeek(); dragging = true; removeCallbacks(dismiss); }
             public void onProgressChanged(SeekBar bar, int value, boolean user) {
+                bar.invalidate();
                 if (user) updateTimes(playback.duration()*value/1000L,playback.duration());
             }
             public void onStopTrackingTouch(SeekBar bar) {
@@ -249,6 +269,7 @@ final class VideoControlsOverlay extends FrameLayout {
     }
     private TextView label(String text, int size) {
         TextView view = new TextView(getContext());
+        view.setTypeface(Typeface.SANS_SERIF);
         view.setText(text); view.setTextColor(0xffffffff); view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,dp(size));
         view.setIncludeFontPadding(false);view.setSingleLine(true);
         view.setGravity(Gravity.CENTER); return view;
@@ -299,14 +320,17 @@ final class VideoControlsOverlay extends FrameLayout {
     private int dp(int value) { android.util.DisplayMetrics m=getResources().getDisplayMetrics();return Math.round(value*Math.max(.5f,Math.max(m.widthPixels,m.heightPixels)/1280f)); }
     void show() {
         if (!visible()) captureGlassFrame();
-        title.setText(MediaTypography.title(playback.title()));
+        String playbackTitle = playback.title();
+        title.setEllipsize(MediaTypography.hasEpisodeNumber(playbackTitle)
+                ? TextUtils.TruncateAt.MIDDLE : TextUtils.TruncateAt.END);
+        title.setText(MediaTypography.title(playbackTitle));
         feedback.setText("");
         speedOptions.setVisibility(GONE);
         setVisibility(VISIBLE);
         bringToFront();
         refresh();
         removeCallbacks(tick);
-        post(tick);
+        postDelayed(tick, 500L);
         arm();
     }
     void hide() {
@@ -315,10 +339,12 @@ final class VideoControlsOverlay extends FrameLayout {
         if (trackDialog != null) trackDialog.dismiss();
     }
     void showForRemote(int openingKey) {
-        show();remoteNavigation=true;
+        if (!visible()) show();
+        remoteNavigation=true;
         skipConfirmUp=openingKey==KeyEvent.KEYCODE_DPAD_CENTER||openingKey==KeyEvent.KEYCODE_ENTER;
         toggle.requestFocusFromTouch();
         toggle.post(()->{if(remoteNavigation&&visible()&&findFocus()==null)toggle.requestFocusFromTouch();});
+        arm();
     }
     private boolean navigationKey(KeyEvent event,int key) {
         boolean confirm=key==KeyEvent.KEYCODE_DPAD_CENTER||key==KeyEvent.KEYCODE_ENTER;
@@ -348,7 +374,7 @@ final class VideoControlsOverlay extends FrameLayout {
         if(event.getAction()==KeyEvent.ACTION_DOWN){
             View focused=findFocus();java.util.ArrayList<View> choices=new java.util.ArrayList<>();
             if(speedOptions.getVisibility()==VISIBLE&&focused!=null&&focused.getParent()==speedOptions){for(int i=0;i<speedOptions.getChildCount();i++)choices.add(speedOptions.getChildAt(i));}
-            else for(View candidate:new View[]{rewind,toggle,forward,episodes,routes,tracks,speed})if(candidate.isShown()&&candidate.isEnabled())choices.add(candidate);
+            else for(View candidate:new View[]{rewind,toggle,forward,episodes,routes,tracks,speed,favorite})if(candidate.isShown()&&candidate.isEnabled())choices.add(candidate);
             if(!choices.isEmpty()){int index=choices.indexOf(focused);int direction=key==KeyEvent.KEYCODE_DPAD_LEFT?-1:1;choices.get((Math.max(0,index)+direction+choices.size())%choices.size()).requestFocusFromTouch();}
             arm();
         }
@@ -366,9 +392,10 @@ final class VideoControlsOverlay extends FrameLayout {
             if (!remoteSeek.active() || remoteSeek.direction() != direction) {
                 cancelRemoteSeek();
                 remoteSeek.begin(direction, playback.position(), playback.duration(), now);
-                show(); removeCallbacks(dismiss);
+                if (!visible()) show();
+                removeCallbacks(dismiss);
                 postDelayed(remoteRepeat, ViewConfiguration.getLongPressTimeout());
-            } else previewRemoteSeek();
+            }
             return true;
         }
         if (event.getAction() == KeyEvent.ACTION_UP) {
@@ -407,15 +434,12 @@ final class VideoControlsOverlay extends FrameLayout {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused) cancelRemoteSeek();
+        arm();
     }
     boolean visible() { return getVisibility() == VISIBLE; }
     private void arm() {
         removeCallbacks(dismiss);
-        if (remoteSeek.active()) return;
-        if (!playback.completed()) {
-            postDelayed(dismiss, 5000L);
-            removeCallbacks(tick); if (visible()) postDelayed(tick, 500L);
-        }
+        if (visible() && !remoteSeek.active()) postDelayed(dismiss, CONTROLS_TIMEOUT_MS);
     }
     private void refresh() {
         returnLive.setVisibility(catchup()?VISIBLE:GONE);
@@ -435,6 +459,7 @@ final class VideoControlsOverlay extends FrameLayout {
         catch(LinkageError olderPlugin){episodes.setVisibility(GONE);quality.setVisibility(GONE);tracks.setVisibility(GONE);}
         try { routes.setVisibility(playback.hasRoutes() ? VISIBLE : GONE); }
         catch (LinkageError olderPlugin) { routes.setVisibility(GONE); }
+        refreshFavorite();
         speed.setEnabled(speedSupported());
         speed.setAlpha(speedSupported() ? 1f : 0.4f);
         if (dragging) return;
@@ -448,6 +473,20 @@ final class VideoControlsOverlay extends FrameLayout {
         seek.setProgress(duration > 0 ? (int) (Math.min(position, duration) * 1000L / duration) : 0);
         updateTimes(position,duration);
     }
+    private void refreshFavorite() {
+        Boolean saved;
+        try { saved = playback.favoriteState(); }
+        catch (LinkageError olderPlugin) { saved = null; }
+        favorite.setVisibility(saved == null ? GONE : VISIBLE);
+        if (saved == null) return;
+        String icon = saved ? "favorite-saved" : "favorite";
+        if (!icon.equals(favorite.kind)) {
+            favorite.kind = icon;
+            favorite.setContentDescription(saved ? "取消收藏" : "收藏");
+            favorite.invalidate();
+        }
+    }
+
     private android.view.TextureView texture(View view) {
         if(!view.isShown())return null;
         if(view instanceof android.view.TextureView&&view.getWidth()>0&&view.getHeight()>0)return (android.view.TextureView)view;
@@ -614,16 +653,6 @@ final class VideoControlsOverlay extends FrameLayout {
         canvas.drawRect(0, 0, getWidth(), getHeight(), shade);
     }
     @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);shade.setShader(null);}
-    private static final class ThinTrack extends android.graphics.drawable.Drawable {
-        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);private final int thickness;
-        ThinTrack(int color,int thickness){paint.setColor(color);this.thickness=Math.max(2,thickness);}
-        public void draw(Canvas canvas){android.graphics.Rect b=getBounds();float center=b.exactCenterY();canvas.drawRoundRect(new RectF(b.left,center-thickness/2f,b.right,center+thickness/2f),thickness,thickness,paint);}
-        public int getIntrinsicHeight(){return thickness;}
-        public int getIntrinsicWidth(){return thickness;}
-        public void setAlpha(int alpha){paint.setAlpha(alpha);}
-        public void setColorFilter(android.graphics.ColorFilter filter){paint.setColorFilter(filter);}
-        public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
-    }
     /** Small native vector shapes keep icons sharp even on Android 4.x. */
     private static final class Icon extends View {
         String kind;
@@ -653,6 +682,19 @@ final class VideoControlsOverlay extends FrameLayout {
             } else if ("play".equals(kind)) {
                 paint.setStyle(Paint.Style.FILL); Path path = new Path();
                 path.moveTo(7, 3); path.lineTo(21, 12); path.lineTo(7, 21); path.close(); canvas.drawPath(path, paint);
+            } else if ("favorite".equals(kind) || "favorite-saved".equals(kind)) {
+                if ("favorite-saved".equals(kind)) {
+                    paint.setColor(0xffffd598);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                Path star = new Path();
+                star.moveTo(12, 2);
+                star.lineTo(15, 8.5f); star.lineTo(22, 9.5f);
+                star.lineTo(17, 14.4f); star.lineTo(18.2f, 21.5f);
+                star.lineTo(12, 18); star.lineTo(5.8f, 21.5f);
+                star.lineTo(7, 14.4f); star.lineTo(2, 9.5f);
+                star.lineTo(9, 8.5f); star.close();
+                canvas.drawPath(star, paint);
             } else if ("sun".equals(kind)) {
                 canvas.drawCircle(12, 12, 4, paint);
                 for (int i = 0; i < 8; i++) {
@@ -684,7 +726,7 @@ final class VideoControlsOverlay extends FrameLayout {
             seekArrow.lineTo(cx+mirror*4.55f*unit,cy-9.3f*unit);
             canvas.drawPath(seekArrow,paint);
             paint.setStyle(Paint.Style.FILL);paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTypeface(android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.NORMAL));
+            paint.setTypeface(Typeface.SANS_SERIF);
             paint.setTextSize(9*unit);paint.getFontMetrics(digitMetrics);
             canvas.drawText("5",cx,cy+unit-(digitMetrics.ascent+digitMetrics.descent)/2,paint);
         }
