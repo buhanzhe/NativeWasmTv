@@ -118,8 +118,6 @@ public final class WebSourceView extends FrameLayout {
     void cancelChannelSwipe() { channelSwipe.cancel(); }
     void nativeChannelSwipeReady(int id) { channelSwipe.nativeReady(id); }
 
-    boolean canCaptureChannelFrame() { return legacy == null && minimalBrowserMode && pageActive && isPageVisible(); }
-
     void revealForChannelTransition() {
         if (minimalBrowserMode && pageActive) setPageCovered(false);
     }

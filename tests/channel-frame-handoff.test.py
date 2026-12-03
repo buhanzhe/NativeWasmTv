@@ -13,6 +13,7 @@ def method(start, end):
 methods = method('    private void switchBrowsingChannel(', '    private void cancelPendingChannelListSelection(')
 methods += method('    private void finishPhoneSurfaceSwipe()', '    private boolean isTelevisionDevice()')
 methods += method('    private boolean isWaitingForIncomingFrame(', '    private void animateSourceSwitch(')
+methods += method('    private int profileSwitchIntent;', '    private void startChannelAfterProfile(')
 
 observer = '''package android.view;
 public class ViewTreeObserver {
@@ -27,11 +28,17 @@ class ViewGroup implements android.view.ViewParent {
  void removeView(FrameHandoffCheck.DirectVideoView v){v.detached=true;v.parent=null;}
 }
 class FrameHandoffCheck {
- static class WebSource {boolean isPageVisible(){return false;}void nativeChannelSwipeReady(int id){}void cancelChannelSwipe(){}}
+ static class WebSource {
+  Runnable pending;
+  boolean isPageVisible(){return false;}
+  boolean flushSharedProfile(Runnable done){pending=done;return true;}
+  void nativeChannelSwipeReady(int id){}void cancelChannelSwipe(){}
+ }
+ static class EpgManager {static class Program {}}
  WebSource webSourceView;
- static class WebLastFrame {void nativeReady(int id){}}
+ static class WebLastFrame {boolean active(){return false;}void nativeReady(int id){}void conceal(){}void bind(int id){}}
+ void ensureWebLastFrame(){if(webLastFrame==null)webLastFrame=new WebLastFrame();}
  WebLastFrame webLastFrame;
- boolean holdWebChannelFrame(Runnable navigate){return false;}
  static class PersonalBackground {int ready;void finishStartup(){ready++;}}
  PersonalBackground personalBackground=new PersonalBackground();
  static class DirectVideoView {
@@ -44,9 +51,12 @@ class FrameHandoffCheck {
   void setTranslationX(float value){x=value;}void setTranslationY(float value){y=value;}
  }
  static class Root {
-  android.view.ViewTreeObserver observer=new android.view.ViewTreeObserver();List<Runnable> posts=new ArrayList<>();
+  android.view.ViewTreeObserver observer=new android.view.ViewTreeObserver();List<Runnable> posts=new ArrayList<>(),timeouts=new ArrayList<>();
   int getWidth(){return 1280;}void invalidate(){}android.view.ViewTreeObserver getViewTreeObserver(){return observer;}
+  boolean isShown(){return true;}
   void post(Runnable run){posts.add(run);}
+  void postDelayed(Runnable run,long delay){timeouts.add(run);}
+  void removeCallbacks(Runnable run){posts.remove(run);timeouts.remove(run);}
   void draw(){if(observer.listener!=null)observer.listener.onPreDraw();List<Runnable> next=new ArrayList<>(posts);posts.clear();for(Runnable run:next)run.run();}
  }
  static class Channel {String key;Channel(String key){this.key=key;}}
@@ -59,7 +69,9 @@ class FrameHandoffCheck {
  Root root=new Root();Ui channelBar=new Ui();ChannelCatalog.Group group=new ChannelCatalog.Group();
  DirectVideoView videoView=new DirectVideoView(),standbyVideoView,retiringVideoView;
  int currentGroupIndex,browsingGroupIndex,currentChannelIndex,playRequestId=10,concealedVideoRequestId=-1,channelSwitchRequestId=-1;
- boolean channelSwitchAnimating,channelSwitchEntering,menu=true,observedCoverAtClose,finishing;
+ boolean channelSwitchAnimating,channelSwitchEntering,menu=true,observedCoverAtClose,finishing,videoRenderingStarted,audioOnlyPlayback;
+ boolean openingQuickChannel,multimediaSuspended,windowContentActive=true;
+ int pendingCjsChannelIndex=2,begins;
  float channelSwitchDirectionX,channelSwitchDirectionY;
  String remoteCatalogUrl="";int switches;
  Map<String,BrowseCursor> channelCursors=new HashMap<>();Runnable pendingChannelListSelection,advanceChannelSwipe=()->{};
@@ -69,50 +81,65 @@ class FrameHandoffCheck {
  void closeChannelList(boolean overlay){observedCoverAtClose=videoView.covered;menu=false;}
  String groupNavigationKey(ChannelCatalog.Group g){return "group";}String channelNavigationKey(Channel c){return c.key;}
  boolean isFinishing(){return finishing;}void applyClockLocation(){}
- void switchChannel(int index){switches++;playRequestId++;if(videoView.covered)concealedVideoRequestId=playRequestId;}
+ void switchChannel(int index){switches++;playRequestId++;videoRenderingStarted=false;concealIncomingChannel(playRequestId);}
  boolean passwordAllowed=true;
  boolean requireGroupPassword(int group,int channel,boolean restore,Runnable resume){return passwordAllowed;}
  void resetPlaybackLayerImmediately(){videoView.x=videoView.y=0;}
  void invalidatePlaybackDebugInfo(){}
+ void startChannelAfterProfile(int index,EpgManager.Program archive,String url,boolean fresh){begins++;}
  METHODS
  static int checks;
  static void check(boolean value,String message){checks++;if(!value)throw new AssertionError(message);}
  public static void main(String[] args){
   FrameHandoffCheck a=new FrameHandoffCheck();a.passwordAllowed=false;a.switchBrowsingChannel(2);
-  check(a.menu&&!a.videoView.covered&&a.switches==0&&a.pendingChannelListSelection==null,"Locked group covered or replaced outgoing playback before authentication");
-  a.passwordAllowed=true;a.switchBrowsingChannel(2);
-  DirectVideoView retained=a.videoView;
-  check(!a.observedCoverAtClose&&!a.videoView.covered,"Closing menu blacked out retained frame");
-  check(a.switches==0&&!a.menu,"Decoder work ran before the closing draw");
-  a.revealIncomingChannel(10);check(!a.videoView.covered,"Old callback changed retained picture");
-  a.root.draw();check(a.switches==1&&!a.videoView.covered&&a.videoView==retained&&!retained.released,"List switch cleared or replaced retained Surface");
-  check(a.concealedVideoRequestId==-1,"List switch unexpectedly concealed retained frame");
-  a.revealIncomingChannel(11);check(!a.videoView.covered,"Intermediate request blacked out retained picture");
-  a.revealIncomingChannel(12);check(!a.videoView.covered,"Target first frame remained hidden");
+  check(a.menu&&!a.videoView.covered&&a.switches==0,"Locked group changed outgoing presentation");
+  a.passwordAllowed=true;a.switchBrowsingChannel(2);DirectVideoView retained=a.videoView;
+  check(a.observedCoverAtClose&&a.videoView.covered,"Menu close exposed old queued pixels");
+  check(a.switches==0&&!a.menu,"Decoder work ran before closing draw");
+  a.videoRenderingStarted=true;a.revealIncomingChannel(10);check(a.videoView.covered,"Old callback exposed outgoing pixels");
+  a.root.draw();check(a.switches==1&&a.videoView.covered&&a.videoView==retained&&!retained.released,"Reusable output was exposed or destroyed");
+  a.revealIncomingChannel(a.playRequestId);check(a.videoView.covered,"DOM/prepared event exposed old Surface");
+  a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId);check(!a.videoView.covered,"Incoming decoded frame stayed hidden");
   a=new FrameHandoffCheck();a.switchBrowsingChannel(1);Runnable stale=a.pendingChannelListSelection;
-  a.switchBrowsingChannel(2);stale.run();check(a.switches==0&&!a.videoView.covered,"Stale menu selection started decoder or blacked out Surface");
-  a.root.draw();check(a.switches==1&&a.currentChannelIndex==2&&!a.videoView.covered,"Latest list selection blacked out Surface");
-  a.revealIncomingChannel(a.playRequestId);check(!a.videoView.covered,"Latest frame not revealed");
-  a=new FrameHandoffCheck();a.videoView.covered=true;a.switchBrowsingChannel(1);a.root.draw();
-  check(a.videoView.covered&&a.concealedVideoRequestId==a.playRequestId,"List exposed a Surface that had no valid incoming frame yet");
-  a.revealIncomingChannel(a.playRequestId);check(!a.videoView.covered,"Previously pending Surface never revealed target frame");
+  a.switchBrowsingChannel(2);stale.run();check(a.switches==0&&a.videoView.covered,"Stale menu selection changed presentation");
+  a.root.draw();check(a.switches==1&&a.currentChannelIndex==2&&a.videoView.covered,"Latest selection exposed outgoing output");
+  a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId-1);check(a.videoView.covered,"Stale first frame unmasked latest request");
+  a.revealIncomingChannel(a.playRequestId);check(!a.videoView.covered,"Latest first frame not revealed");
   a=new FrameHandoffCheck();DirectVideoView outgoing=a.videoView,incoming=new DirectVideoView();
   a.videoView=incoming;a.standbyVideoView=outgoing;a.retiringVideoView=outgoing;
   a.channelSwitchAnimating=true;a.channelSwitchEntering=true;a.channelSwitchDirectionY=-1;a.channelSwitchRequestId=10;
   incoming.covered=true;incoming.y=50;a.abortChannelSwitchAnimation();
-  check(a.videoView==incoming&&outgoing.covered&&outgoing.released&&outgoing.detached&&a.standbyVideoView==null,"Retired Surface still retains older channel");
+  check(a.videoView==incoming&&outgoing.covered&&outgoing.released&&outgoing.detached&&a.standbyVideoView==null,"Retired output remained active");
   check(!incoming.released&&!incoming.detached,"Retirement destroyed incoming output");
-  check(a.retiringVideoView==null&&!a.channelSwitchAnimating&&incoming.y==0,"Menu inherited unfinished swipe");
-  a.switchBrowsingChannel(2);a.root.draw();a.revealIncomingChannel(a.playRequestId);
-  check(!incoming.covered&&outgoing.covered,"Incoming first frame revealed retired Surface");
   a=new FrameHandoffCheck();outgoing=a.videoView;incoming=new DirectVideoView();
   a.videoView=incoming;a.standbyVideoView=outgoing;a.retiringVideoView=outgoing;a.channelSwitchRequestId=-1;
-  a.finishPhoneSurfaceSwipe();
-  check(a.videoView==outgoing&&!outgoing.covered&&!outgoing.released&&!outgoing.detached&&a.standbyVideoView==null&&incoming.covered&&incoming.released&&incoming.detached,"Retained decoder rollback destroyed wrong Surface");
-  a.finishPhoneSurfaceSwipe();check(!outgoing.released,"Duplicate cleanup destroyed restored decoder");
-  a=new FrameHandoffCheck();a.remoteCatalogUrl="remote";a.switchBrowsingChannel(2);
-  check(!a.videoView.covered,"Retained cast now waits for nonexistent first-frame callback");
-  System.out.println("PASS "+checks+" frame handoff checks: closing draw, stale requests, repeated list selections, swipe retirement and retained cast");
+  // Profile flush can outlive the swipe. Rolling back must retain the cover.
+  a.concealIncomingChannel(a.playRequestId+1);check(!a.ownsChannelPresentation(a.playRequestId),"Outgoing webpage still owns a deferred selection");a.finishPhoneSurfaceSwipe();
+  check(a.videoView==outgoing&&outgoing.covered&&!outgoing.released&&incoming.detached,"Delayed profile flush re-exposed previous source");
+  a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId);check(outgoing.covered,"Delayed outgoing callback uncovered reused output");
+  a.playRequestId++;a.concealIncomingChannel(a.playRequestId);check(a.ownsChannelPresentation(a.playRequestId),"Incoming document not accepted");a.videoRenderingStarted=false;a.revealIncomingChannel(a.playRequestId);
+  check(outgoing.covered,"Page-ready cleared the target cover");
+  a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId);check(!outgoing.covered,"Delayed target frame never revealed");
+  a=new FrameHandoffCheck();outgoing=a.videoView;incoming=new DirectVideoView();
+  a.videoView=incoming;a.standbyVideoView=outgoing;a.retiringVideoView=outgoing;a.channelSwitchRequestId=-1;
+  a.finishPhoneSurfaceSwipe();check(a.videoView==outgoing&&!outgoing.covered&&!outgoing.released&&incoming.detached,"Retained cast rollback lost its active decoder");
+  a=new FrameHandoffCheck();a.webSourceView=new WebSource();a.passwordAllowed=false;
+  a.startChannel(2,new EpgManager.Program(),"archive",false);
+  check(!a.videoView.covered&&a.root.timeouts.isEmpty()&&a.pendingCjsChannelIndex==2,
+    "Waiting for a password interrupted the active playback");
+  a.passwordAllowed=true;a.startChannel(2,null,null,false);
+  check(a.videoView.covered&&a.webSourceView.pending==null&&a.pendingCjsChannelIndex==-1,
+    "Selection failed to cover the output or cancel the old plugin callback");
+  Runnable deadline=a.root.timeouts.get(0);
+  a.root.draw();check(a.webSourceView.pending!=null,"Profile flush did not start after draw");
+  Runnable staleBegin=a.webSourceView.pending;
+  deadline.run();check(a.webSourceView.pending==staleBegin,"Draw and deadline both started a flush");
+  a.startChannel(1,null,null,false);staleBegin.run();
+  check(a.begins==0,"Prior profile callback started playback after newer selection");
+  a.root.timeouts.get(0).run();
+  a.webSourceView.pending.run();
+  check(a.begins==1&&a.root.observer.listener==null,"Missing pre-draw stalled the new playback");
+  System.out.println("PASS "+checks+" frame ownership checks: menu/source isolation, password, draw deadline, stale callbacks and retained cast");
  }
 }'''.replace('METHODS', methods)
 with tempfile.TemporaryDirectory() as folder:

@@ -67,15 +67,22 @@ final class RemoteFileMetadata {
     }
 
     RemoteFileMetadata verify(byte[] body, String label) throws IOException {
-        if (contentLength >= 0L && body.length != contentLength) {
+        return verify(body.length, md5(body), label);
+    }
+
+    RemoteFileMetadata verify(File body, String label) throws IOException {
+        return verify(body.length(), md5(body), label);
+    }
+
+    private RemoteFileMetadata verify(long length, String digest, String label) throws IOException {
+        if (contentLength >= 0L && length != contentLength) {
             throw new IOException(label + "大小校验失败：服务器声明 "
-                    + contentLength + " 字节，实际 " + body.length + " 字节");
+                    + contentLength + " 字节，实际 " + length + " 字节");
         }
-        String digest = md5(body);
         if (serverMd5.length() > 0 && !serverMd5.equals(digest)) {
             throw new IOException(label + " MD5 校验失败");
         }
-        return new RemoteFileMetadata(requestUrl, body.length,
+        return new RemoteFileMetadata(requestUrl, length,
                 serverMd5, digest, etag, lastModified);
     }
 
@@ -135,8 +142,6 @@ final class RemoteFileMetadata {
 
     static void writeAtomically(File target, byte[] bytes, String label) throws IOException {
         File temporary = new File(target.getParentFile(), target.getName() + ".tmp");
-        File backup = new File(target.getParentFile(), target.getName() + ".bak");
-        recover(target);
         FileOutputStream output = new FileOutputStream(temporary, false);
         try {
             output.write(bytes);
@@ -144,6 +149,12 @@ final class RemoteFileMetadata {
         } finally {
             output.close();
         }
+        replaceAtomically(target, temporary, label);
+    }
+
+    static void replaceAtomically(File target, File temporary, String label) throws IOException {
+        File backup = new File(target.getParentFile(), target.getName() + ".bak");
+        recover(target);
         if (backup.exists() && !backup.delete()) {
             temporary.delete();
             throw new IOException("无法准备" + label + "缓存");

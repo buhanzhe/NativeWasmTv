@@ -351,3 +351,6 @@ tools/
 !/tests/userscript-request-policy.test.py
 
 !/tests/runtime-abi.test.py
+!/tests/webview-fragment-import.test.py
+!/tests/huya-clean-userscript.test.js
+!/tests/hls-player-disconnect.test.py

@@ -5,7 +5,12 @@ root = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as tmp:
  d = Path(tmp)
  files = {
-  'tv/danmaku/ijk/media/player/IjkMediaPlayer.java': 'package tv.danmaku.ijk.media.player;public class IjkMediaPlayer {public static void loadLibrariesOnce(Object o){}}',
+  'tv/danmaku/ijk/media/player/IjkMediaPlayer.java': '''package tv.danmaku.ijk.media.player;
+  public class IjkMediaPlayer {
+   public static final int IJK_LOG_INFO=4;
+   public static void loadLibrariesOnce(Object loader){}
+   public static void native_setLogLevel(int level){}
+  }''',
   'android/content/Context.java': 'package android.content; public class Context { public java.io.File getFilesDir(){return new java.io.File(System.getProperty("log.dir"));}}',
   'android/os/Process.java': 'package android.os; public class Process {public static int myPid(){return 123;} public static int myTid(){return 124;}}',
   'android/util/Log.java': '''package android.util; public class Log {

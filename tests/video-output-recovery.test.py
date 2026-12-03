@@ -23,7 +23,7 @@ test = '''class VideoOutputRecoveryCheck {
 static class Build {static class VERSION {static int SDK_INT=28;}static class VERSION_CODES {static int N_MR1=25;}}
 static class Player {boolean playing=true,advance=true;long position=1;boolean isPlaying(){return playing;}long getCurrentPosition(){return advance?position++:position;}}
 static class SystemClock {static long now;static long elapsedRealtime(){return now;}}
-static class Log {static void i(String tag,String message){}}
+static class AppLog {static void i(String tag,String message){}}
 static final String TAG="test";
 static class IjkMediaPlayer extends Player {float source=25;}
 static class IjkStreamMetrics {static int sourceQueries;static float sourceFrameRate(IjkMediaPlayer p){sourceQueries++;return p.source;}}

@@ -13,7 +13,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
-/** One bounded outgoing frame, covering a reused WebView until its media is ready. */
+/** Owns the outgoing swipe image and the cover used while a channel loads. */
 final class WebLastFrame {
     interface Host {
         boolean ready(int request);
@@ -34,10 +34,10 @@ final class WebLastFrame {
     private Bitmap frame;
     private int generation, request = -1, polls;
     private Runnable captureFallback;
-    private boolean capturing, closed;
+    private boolean capturing, closed, transitionCovered;
     private final Runnable check = new Runnable() {
         @Override public void run() {
-            if (frame == null || closed) return;
+            if (closed || !hasCover()) return;
             if (request >= 0 && host.ready(request)) { clear(); host.finished(false); return; }
             if (++polls >= 150) { clear(); host.finished(true); return; }
             ui.postDelayed(this, 200L);
@@ -46,23 +46,39 @@ final class WebLastFrame {
 
     WebLastFrame(Activity activity, ViewGroup root, View source, Host host) {
         this.activity = activity; this.root = root; this.source = source; this.host = host;
-        cover = new ImageView(activity);
-        matte = new View(activity);
+        // A presentation cover must not cull Chromium's underlying draw work.
+        cover = new ImageView(activity) { @Override public boolean isOpaque() { return false; } };
+        matte = new View(activity) { @Override public boolean isOpaque() { return false; } };
         matte.setBackgroundColor(android.graphics.Color.BLACK);
         matte.setVisibility(View.GONE);
-        matte.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         cover.setScaleType(ImageView.ScaleType.FIT_XY);
         cover.setClickable(false); cover.setFocusable(false);
-        cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (Build.VERSION.SDK_INT >= 16) {
+            matte.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
         cover.setVisibility(View.GONE);
         root.addView(matte, new FrameLayout.LayoutParams(-1, -1));
         root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
     }
 
-    boolean active() { return frame != null || capturing; }
+    private boolean hasCover() { return frame != null || transitionCovered; }
+    boolean active() { return hasCover() || capturing; }
     boolean isSwipePreview() { return swipePreview; }
     boolean isNativeSwipe() { return nativeSwipe; }
-    View animationView() { return frame == null ? null : cover; }
+    View animationView() { return hasCover() ? cover : null; }
+
+    /** Replace outgoing pixels before an asynchronous channel/source selection. */
+    void conceal() {
+        if (closed) return;
+        clear();
+        transitionCovered = true;
+        cover.setBackgroundColor(android.graphics.Color.BLACK);
+        cover.setVisibility(View.VISIBLE);
+        matte.setVisibility(View.VISIBLE);
+        raise();
+        ui.postDelayed(check, 200L);
+    }
 
     void preview(float x, float y) {
         if (!swipePreview) { previewOrigin = request; request = -1; polls = 0; }
@@ -86,7 +102,7 @@ final class WebLastFrame {
     void finishPreview() {
         if (!swipePreview) return;
         swipePreview = false; previewX = previewY = 0f;
-        cover.animate().withEndAction(null).cancel(); cover.setTranslationX(0f); cover.setTranslationY(0f);
+        cancelAnimation(); cover.setTranslationX(0f); cover.setTranslationY(0f);
         if (previewOrigin >= 0) { request = previewOrigin; previewOrigin = -1; polls = 0; }
         else clear();
     }
@@ -188,9 +204,15 @@ final class WebLastFrame {
         PixelCopy.request((Surface) field.get(viewRoot), bitmap, done, ui);
     }
 
-    void bind(int id) { if (frame != null) { if(request!=id)nativeFrameReady=false;request = id; if (swipePreview) previewOrigin = id; polls = 0; } }
+    void bind(int id) {
+        if (!hasCover()) return;
+        if (request != id) nativeFrameReady = false;
+        request = id;
+        if (swipePreview) previewOrigin = id;
+        polls = 0;
+    }
     void nativeReady(int id) {
-        if (frame == null || request != id) return;
+        if (!hasCover() || request != id) return;
         if (nativeSwipeAnimating) { nativeFrameReady=true; return; }
         clear(); host.finished(false);
     }
@@ -198,10 +220,10 @@ final class WebLastFrame {
     /** Preserve the decoded outgoing pixels after the old player is released. */
     void animateNativeSwipe(float startX,float startY,float directionX,float directionY,
             android.animation.TimeInterpolator interpolator) {
-        if(frame==null)return;
+        if (frame == null || Build.VERSION.SDK_INT < 16) return;
         nativeSwipe=nativeSwipeAnimating=true;nativeFrameReady=false;
         final int token=++nativeSwipeGeneration;
-        cover.animate().withEndAction(null).cancel();
+        cancelAnimation();
         cover.setTranslationX(startX);cover.setTranslationY(startY);
         cover.animate().translationX(directionX*root.getWidth()).translationY(directionY*root.getHeight())
                 .setDuration(160L).setInterpolator(interpolator).withEndAction(()->{
@@ -212,7 +234,7 @@ final class WebLastFrame {
     }
 
     void raise() {
-        if (frame == null || source.getParent() != root) return;
+        if (!hasCover() || source.getParent() != root) return;
         if (root.indexOfChild(cover) <= root.indexOfChild(source)) {
             root.removeView(cover);
             root.addView(cover, root.indexOfChild(source) + 1, new FrameLayout.LayoutParams(-1, -1));
@@ -229,12 +251,17 @@ final class WebLastFrame {
         captureFallback = null;
     }
 
+    private void cancelAnimation() {
+        if (Build.VERSION.SDK_INT >= 16) cover.animate().withEndAction(null);
+        cover.animate().cancel();
+    }
+
     void clear() {
-        cancelCapture(); ui.removeCallbacks(check); request = -1;
+        cancelCapture(); ui.removeCallbacks(check); request = -1; polls = 0; transitionCovered = false;
         swipePreview = false; previewOrigin = -1; previewX = previewY = 0f;
         nativeSwipe=nativeSwipeAnimating=nativeFrameReady=false;
         nativeSwipeGeneration++;
-        cover.animate().withEndAction(null).cancel();
+        cancelAnimation();
         cover.setTranslationX(0f); cover.setTranslationY(0f); matte.setVisibility(View.GONE);
         cover.setVisibility(View.GONE); cover.setImageDrawable(null);
         // RenderThread may still own the last display list; let GC release the

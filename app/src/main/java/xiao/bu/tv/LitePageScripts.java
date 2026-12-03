@@ -11,7 +11,7 @@ import org.json.JSONObject;
 
 /** App-owned site behavior, editable through the existing UserScript manager. */
 final class LitePageScripts {
-    private static final String SOURCES="web_view_user_scripts_v2",ENABLED="web_view_user_script_enabled",MIGRATED="builtin_site_userscripts_v6";
+    private static final String SOURCES="web_view_user_scripts_v2",ENABLED="web_view_user_script_enabled",MIGRATED="builtin_site_userscripts_v7";
     private LitePageScripts() {}
     static void installDefaults(Context context,SharedPreferences prefs){
         if(prefs.getBoolean(MIGRATED,false))return;
@@ -25,12 +25,13 @@ final class LitePageScripts {
             boolean previous=prefs.getBoolean("builtin_site_userscripts_v1",false);
             boolean previousV3=prefs.getBoolean("builtin_site_userscripts_v3",false);
             boolean previousV2=prefs.getBoolean("builtin_site_userscripts_v2",false);
-            for(String[] asset:new String[][]{{"ntv-player-compat.user.js","播放器站点兼容"},{"ntv-site-selection.user.js","直播站点选台与兼容"},{"ntv-media-reactivity.user.js","播放器对象响应化兼容"},{"ntv-tv-portal.user.js","电视页面组件精简"},{"ntv-live-recovery.user.js","免费直播连接恢复"},{"ntv-douyu-mobile.user.js","斗鱼移动版直播"}}){
+            for(String[] asset:new String[][]{{"ntv-player-compat.user.js","播放器站点兼容"},{"ntv-site-selection.user.js","直播站点选台与兼容"},{"ntv-media-reactivity.user.js","播放器对象响应化兼容"},{"ntv-tv-portal.user.js","电视页面组件精简"},{"ntv-live-recovery.user.js","免费直播连接恢复"},{"ntv-douyu-mobile.user.js","斗鱼移动版直播"},{"ntv-huya-clean.user.js","虎牙播放器推广与礼物栏清理"}}){
                 boolean douyu=asset[0].equals("ntv-douyu-mobile.user.js");
-                if(previousV4&&!douyu)continue;
-                if(!douyu&&previousV3&&!asset[0].equals("ntv-live-recovery.user.js")&&!asset[0].equals("ntv-tv-portal.user.js"))continue;
-                if(!douyu&&previousV2&&!asset[0].equals("ntv-tv-portal.user.js")&&!asset[0].equals("ntv-live-recovery.user.js"))continue;
-                if(!douyu&&previous&&!asset[0].equals("ntv-media-reactivity.user.js")&&!asset[0].equals("ntv-tv-portal.user.js")&&!asset[0].equals("ntv-live-recovery.user.js"))continue;
+                boolean huya=asset[0].equals("ntv-huya-clean.user.js");
+                if(previousV4&&!douyu&&!huya)continue;
+                if(!douyu&&!huya&&previousV3&&!asset[0].equals("ntv-live-recovery.user.js")&&!asset[0].equals("ntv-tv-portal.user.js"))continue;
+                if(!douyu&&!huya&&previousV2&&!asset[0].equals("ntv-tv-portal.user.js")&&!asset[0].equals("ntv-live-recovery.user.js"))continue;
+                if(!douyu&&!huya&&previous&&!asset[0].equals("ntv-media-reactivity.user.js")&&!asset[0].equals("ntv-tv-portal.user.js")&&!asset[0].equals("ntv-live-recovery.user.js"))continue;
 
                 String id=asset[0].replace(".user.js","");JSONObject existing=null;
                 for(int i=0;i<entries.length();i++){JSONObject item=entries.optJSONObject(i);if(item!=null&&id.equals(item.optString("id")))existing=item;}
@@ -49,7 +50,7 @@ final class LitePageScripts {
                 if(upgrade){existing.put("source",source).put("version",douyu?"1.0.1":"1.0.2");total+=source.length()-oldLength;continue;}
                 entries.put(new JSONObject().put("id",id).put("name",asset[1]).put("enabled",true).put("version",asset[0].equals("ntv-live-recovery.user.js")?"1.0.4":portal?"1.0.2":douyu?"1.0.1":"1.0.0").put("source",source));total+=source.length();
             }
-            SharedPreferences.Editor edit=prefs.edit().putString(SOURCES,entries.toString()).putBoolean("builtin_site_userscripts_v1",true).putBoolean("builtin_site_userscripts_v2",true).putBoolean("builtin_site_userscripts_v3",true).putBoolean("builtin_site_userscripts_v4",true).putBoolean("builtin_site_userscripts_v5",true).putBoolean(MIGRATED,true);
+            SharedPreferences.Editor edit=prefs.edit().putString(SOURCES,entries.toString()).putBoolean("builtin_site_userscripts_v1",true).putBoolean("builtin_site_userscripts_v2",true).putBoolean("builtin_site_userscripts_v3",true).putBoolean("builtin_site_userscripts_v4",true).putBoolean("builtin_site_userscripts_v5",true).putBoolean("builtin_site_userscripts_v6",true).putBoolean(MIGRATED,true);
             // Preserve an explicit master switch; fresh/default installations
             // retain the compatibility that was previously built into the core.
             if(!prefs.contains(ENABLED))edit.putBoolean(ENABLED,true);

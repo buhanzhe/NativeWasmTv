@@ -1011,7 +1011,7 @@ final class PlaylistManager {
             }
             if (!isSupportedLocation(location)) {
                 throw new JSONException("“" + (name.length() == 0 ? "频道源" : name)
-                        + "”需要频道列表地址、本地文件或完整的 RTP/UDP/RTSP 频道地址");
+                        + "”需要频道列表地址、本地文件或完整的 RTP/UDP/RTSP/RTMP 频道地址");
             }
             if (name.length() == 0) {
                 name = "频道源 " + (result.size() + 1);

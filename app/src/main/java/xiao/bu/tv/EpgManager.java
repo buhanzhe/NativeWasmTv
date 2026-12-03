@@ -8,10 +8,10 @@ import android.util.Xml;
 import org.xmlpull.v1.XmlPullParser;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,12 +27,12 @@ import java.util.Calendar;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TimeZone;
 import java.util.zip.GZIPInputStream;
 
 final class EpgManager {
@@ -44,12 +44,18 @@ final class EpgManager {
     private static final String CACHE_SOURCE_URL = "source_url";
     private static final String CACHE_RESOLVED_URL = "resolved_url";
     private static final String CACHE_METADATA = "remote_metadata_v1";
-    private static final int MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_XML_BYTES = 64 * 1024 * 1024;
+    private static final int MAX_CACHE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_XML_BYTES = 160 * 1024 * 1024;
+    private static final String XML_RELAXED = "http://xmlpull.org/v1/doc/features.html#relaxed";
+    private static final boolean LEGACY_SQLITE = android.os.Build.VERSION.SDK_INT < 16;
     private static final long KEEP_FUTURE_MS = 36L * 60L * 60L * 1000L;
 
     interface Listener {
         void onUpdated();
+    }
+
+    private interface PreviewListener {
+        void onReady(Guide guide);
     }
 
     private static final long KEEP_PAST_MS=IptvCatchup.MAX_DAYS*86400000L;
@@ -101,6 +107,27 @@ final class EpgManager {
                 db.execSQL("DROP TABLE IF EXISTS "+table);
             onCreate(db);
         }
+
+        @Override public void onOpen(android.database.sqlite.SQLiteDatabase db) {
+            super.onOpen(db);
+            if (!LEGACY_SQLITE || db.isReadOnly()) return;
+            // Android 4.0 clears binds after execute(). Affected caches have unowned rows.
+            boolean damaged;
+            android.database.Cursor cursor = db.rawQuery(
+                    "SELECT 1 FROM programmes WHERE source IS NULL LIMIT 1", null);
+            try { damaged = cursor.moveToFirst(); }
+            finally { cursor.close(); }
+            if (!damaged) return;
+            db.beginTransaction();
+            try {
+                for (String table : new String[]{"aliases", "logos", "programmes", "sources"})
+                    db.delete(table, null, null);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+            AppLog.i(TAG, "Rebuilding invalid legacy SQLite EPG from available sources");
+        }
     }
     private final EpgDatabase database;
     private static final class StoredGuide {
@@ -133,7 +160,11 @@ final class EpgManager {
             }
         }
     }
-    private StoredGuide readDatabase(String source){
+    private StoredGuide readDatabase(String source) {
+        return readDatabase(source, null);
+    }
+
+    private StoredGuide readDatabase(String source, Channel[] priority) {
         synchronized(databaseLock){
             try{
                 android.database.sqlite.SQLiteDatabase db=database.getReadableDatabase();
@@ -146,8 +177,29 @@ final class EpgManager {
                 cursor=db.rawQuery("SELECT channel,url FROM logos WHERE source=?",args);
                 try{while(cursor.moveToNext())restored.logosByChannel.put(cursor.getString(0),cursor.getString(1));}finally{cursor.close();}
                 long now=System.currentTimeMillis();
-                cursor=db.rawQuery("SELECT channel,start,stop,title,catchup FROM programmes WHERE source=? AND stop>? AND start<? ORDER BY channel,start,stop",
-                        new String[]{source,Long.toString(now-KEEP_PAST_MS),Long.toString(now+KEEP_FUTURE_MS)});
+                List<String> parameters = new ArrayList<String>();
+                parameters.add(source);
+                parameters.add(Long.toString(now - KEEP_PAST_MS));
+                parameters.add(Long.toString(now + KEEP_FUTURE_MS));
+                StringBuilder selection = new StringBuilder("source=? AND stop>? AND start<?");
+                if (priority != null) {
+                    Set<String> ids = new LinkedHashSet<String>();
+                    for (Channel channel : priority) {
+                        addLookupIds(ids, restored, channel.epgId);
+                        addLookupIds(ids, restored, channel.name);
+                    }
+                    if (ids.isEmpty()) return null;
+                    selection.append(" AND channel IN (");
+                    for (String id : ids) {
+                        if (parameters.size() > 3) selection.append(',');
+                        selection.append('?');
+                        parameters.add(id);
+                    }
+                    selection.append(')');
+                }
+                cursor=db.rawQuery("SELECT channel,start,stop,title,catchup FROM programmes WHERE "
+                        + selection + " ORDER BY channel,start,stop",
+                        parameters.toArray(new String[parameters.size()]));
                 try{while(cursor.moveToNext()){
                     String channel=cursor.getString(0);List<Program> programmes=restored.programsByChannel.get(channel);
                     if(programmes==null){programmes=new ArrayList<Program>();restored.programsByChannel.put(channel,programmes);}
@@ -157,6 +209,15 @@ final class EpgManager {
             }catch(android.database.SQLException error){AppLog.w(TAG,"Unable to read SQLite EPG",error);return null;}
         }
     }
+
+    private static void addLookupIds(Set<String> ids, Guide aliases, String value) {
+        if (value == null || value.trim().isEmpty()) return;
+        ids.add(value.trim());
+        String normalized = normalize(value);
+        if (!normalized.isEmpty()) ids.add(normalized);
+        String mapped = aliases.channelByAlias.get(normalized);
+        if (mapped != null) ids.add(mapped);
+    }
     private void saveDatabase(String source,String resolved,Guide snapshot,long validated){
         synchronized(databaseLock){
             android.database.sqlite.SQLiteDatabase db=database.getWritableDatabase();db.beginTransaction();
@@ -164,10 +225,25 @@ final class EpgManager {
                 String[] args={source};
                 for(String table:new String[]{"aliases","logos","programmes","sources"})db.delete(table,"source=?",args);
                 android.database.sqlite.SQLiteStatement row=db.compileStatement("INSERT INTO programmes VALUES(?,?,?,?,?,?)");
-                try{for(Map.Entry<String,List<Program>> entry:snapshot.programsByChannel.entrySet())for(Program programme:entry.getValue()){
-                    row.bindString(1,source);row.bindString(2,entry.getKey());row.bindLong(3,programme.startMillis);row.bindLong(4,programme.stopMillis);
-                    row.bindString(5,programme.title);row.bindString(6,programme.catchupId);row.executeInsert();
-                }}finally{row.close();}
+                try {
+                    if (!LEGACY_SQLITE) row.bindString(1, source);
+                    for (Map.Entry<String, List<Program>> entry : snapshot.programsByChannel.entrySet()) {
+                        if (!LEGACY_SQLITE) row.bindString(2, entry.getKey());
+                        for (Program programme : entry.getValue()) {
+                            if (LEGACY_SQLITE) {
+                                row.bindString(1, source);
+                                row.bindString(2, entry.getKey());
+                            }
+                            row.bindLong(3, programme.startMillis);
+                            row.bindLong(4, programme.stopMillis);
+                            row.bindString(5, programme.title);
+                            row.bindString(6, programme.catchupId);
+                            row.execute();
+                        }
+                    }
+                } finally {
+                    row.close();
+                }
                 row=db.compileStatement("INSERT INTO aliases VALUES(?,?,?)");
                 try{for(Map.Entry<String,String> alias:snapshot.channelByAlias.entrySet()){
                     row.bindString(1,source);row.bindString(2,alias.getKey());row.bindString(3,alias.getValue());row.executeInsert();
@@ -205,7 +281,11 @@ final class EpgManager {
     }
 
     private final Context context;
+    private final Listener previewListener;
     private volatile Guide guide = new Guide();
+    private volatile Guide preview;
+    private String guideSources = "";
+    private volatile Channel[] priorityChannels = new Channel[0];
     private volatile boolean loading;
     private volatile int refreshGeneration;
     private volatile HttpURLConnection activeDownload;
@@ -217,12 +297,25 @@ final class EpgManager {
     private long attemptedAt;
 
     EpgManager(Context context) {
+        this(context, null);
+    }
+
+    EpgManager(Context context, Listener previewListener) {
         this.context = context.getApplicationContext();
         this.database=new EpgDatabase(this.context);
+        this.previewListener = previewListener;
+    }
+
+    void setPriorityChannels(Channel[] channels) {
+        priorityChannels = channels;
     }
 
     boolean isLoading() {
-        return loading;
+        return loading || restoringCache;
+    }
+
+    boolean isRestoringCache() {
+        return restoringCache;
     }
 
     String getLastError() {
@@ -234,11 +327,16 @@ final class EpgManager {
     }
 
     List<Program> programsFor(Channel channel) {
-        return programsFor(guide, channel);
+        return displayPrograms(preview, guide, channel);
+    }
+
+    private static List<Program> displayPrograms(Guide preview, Guide complete, Channel channel) {
+        List<Program> priority = programsFor(preview, channel);
+        return priority.isEmpty() ? programsFor(complete, channel) : priority;
     }
 
     private static List<Program> programsFor(Guide snapshot, Channel channel) {
-        if (channel == null) {
+        if (snapshot == null || channel == null) {
             return Collections.emptyList();
         }
         String channelId = channelIdFor(snapshot, channel);
@@ -249,17 +347,21 @@ final class EpgManager {
 
     /** One entry per recycled row: no alias normalization or guide scan during cursor moves. */
     static final class CurrentProgram {
-        private Object revision;
+        private Object revision, previewRevision;
         private Channel channel;
         private long from, until;
         private String title = "";
 
         String titleFor(EpgManager manager, Channel value, long now) {
             Guide next = manager == null ? null : manager.guide;
+            Guide priority = manager == null ? null : manager.preview;
             Object token = next == null ? null : next.revision;
-            if (token == revision && value == channel && now >= from && now < until) return title;
+            Object priorityToken = priority == null ? null : priority.revision;
+            if (token == revision && priorityToken == previewRevision
+                    && value == channel && now >= from && now < until) return title;
             // Keep only the revision token, never an obsolete complete guide in a recycled row.
             revision = token;
+            previewRevision = priorityToken;
             channel = value;
             from = now;
             until = Long.MAX_VALUE;
@@ -267,7 +369,7 @@ final class EpgManager {
             if (next == null) return title;
             // Guides are sorted, immutable snapshots. Preserve first-active semantics
             // even for overlapping programmes; invalidate exactly at stop/next-start.
-            for (Program program : programsFor(next, value)) {
+            for (Program program : displayPrograms(priority, next, value)) {
                 if (program.startMillis > now) { until = program.startMillis; break; }
                 if (program.isPlaying(now)) {
                     title = program.title;
@@ -305,7 +407,7 @@ final class EpgManager {
         return snapshot.programsByChannel.containsKey(requested)?requested:null;
     }
 
-    private boolean restoringCache;
+    private volatile boolean restoringCache;
     void restoreCached(final String[] sourceUrls,final Listener listener){
         final List<String> sources=sanitizeSources(sourceUrls);
         final int generation;
@@ -315,17 +417,29 @@ final class EpgManager {
             boolean restored=false;
             try{
                 Guide cached=new Guide();List<String> urls=new ArrayList<String>();
+                Channel[] priority = priorityChannels;
+                if (previewListener != null && priority.length > 0) {
+                    Guide selected = new Guide();
+                    for (String source : sources) {
+                        if (generation != refreshGeneration) return;
+                        StoredGuide stored = readDatabase(source, priority);
+                        if (stored != null) mergeGuide(selected, stored.guide);
+                    }
+                    offerPreview(selected, generation, "sqlite");
+                }
                 for(int i=0;i<sources.size();i++){
+                    if (generation != refreshGeneration) return;
                     StoredGuide stored=readCachedGuide(sources.get(i),i);
                     if(stored!=null){mergeGuide(cached,stored.guide);urls.add(stored.resolved);}
                 }
                 synchronized(EpgManager.this){
                     if(generation==refreshGeneration&&guide.programsByChannel.isEmpty()&&!cached.programsByChannel.isEmpty()){
-                        publish(cached,urls);restored=true;
+                        publish(cached, urls, joinSources(sources));restored=true;
                     }
                 }
             }finally{synchronized(EpgManager.this){restoringCache=false;}}
-            if(restored)notifyListener(listener);
+            if (restored || previewListener != null && generation == refreshGeneration)
+                notifyListener(listener);
         });
     }
 
@@ -358,7 +472,13 @@ final class EpgManager {
             requestId = ++refreshGeneration;
             loading = true;
             lastError = "";
-            if(force){guide=new Guide();loadedUrl="";}
+            if (sources.isEmpty() || !sourceSignature.equals(guideSources)) {
+                guide = new Guide();
+                loadedUrl = "";
+            } else if (force) {
+                guide = retainPriority(guide, priorityChannels);
+            }
+            preview = null;
             supersededDownload=force?activeDownload:null;
         }
         if(supersededDownload!=null)supersededDownload.disconnect();
@@ -398,7 +518,7 @@ final class EpgManager {
                         boolean restored=false;
                         synchronized(EpgManager.this){
                             if(requestId==refreshGeneration&&!disk.programsByChannel.isEmpty()){
-                                publish(disk,diskSources);restored=true;
+                                publish(disk, diskSources, sourceSignature);restored=true;
                             }
                         }
                         if(restored)notifyListener(listener);
@@ -410,7 +530,15 @@ final class EpgManager {
                         if (requestId != refreshGeneration) return;
                         String source = sources.get(index);
                         try {
-                            LoadedGuide loaded = loadGuide(source, cacheSlot(source, index), restoredSources.containsKey(source)?restoredSources.get(source):readCachedGuide(source,index),force);
+                            LoadedGuide loaded = loadGuide(source, cacheSlot(source, index),
+                                    restoredSources.containsKey(source) ? restoredSources.get(source) : readCachedGuide(source,index),
+                                    force, parsed -> {
+                                        if (previewListener != null && requestId == refreshGeneration) {
+                                            Guide available = copyGuide(merged);
+                                            mergeGuide(available, parsed);
+                                            offerPreview(available, requestId, "xml");
+                                        }
+                                    });
                             mergeGuide(merged, loaded.guide);
                             loadedSources.add(loaded.sourceUrl);
                             // Expose the first usable cold-load source before a
@@ -419,9 +547,9 @@ final class EpgManager {
                             boolean published = false;
                             synchronized (EpgManager.this) {
                                 if (requestId == refreshGeneration && index + 1 < sources.size()
-                                        && guide.programsByChannel.isEmpty()
+                                        && guide.programsByChannel.isEmpty() && preview == null
                                         && !merged.programsByChannel.isEmpty()) {
-                                    publish(copyGuide(merged), loadedSources);
+                                    publish(copyGuide(merged), loadedSources, sourceSignature);
                                     published = true;
                                 }
                             }
@@ -440,11 +568,15 @@ final class EpgManager {
                                 ? "没有可用的节目单" : firstError);
                     }
                     synchronized (EpgManager.this) {
-                        if (requestId == refreshGeneration) publish(merged, loadedSources);
+                        if (requestId == refreshGeneration) publish(merged, loadedSources, sourceSignature);
                     }
                 } catch (Exception error) {
                     synchronized(EpgManager.this){
                         if (requestId == refreshGeneration) {
+                            if (force) {
+                                guide = new Guide();
+                                loadedUrl = "";
+                            }
                             lastError = error.getMessage() == null
                                     ? error.getClass().getSimpleName() : error.getMessage();
                             // Back off from completion, including slow DNS/TLS timeouts.
@@ -454,7 +586,10 @@ final class EpgManager {
                     AppLog.w(TAG, "Unable to refresh EPG", error);
                 } finally {
                     synchronized(EpgManager.this){
-                        if(requestId==refreshGeneration)loading=false;
+                        if (requestId == refreshGeneration) {
+                            loading = false;
+                            preview = null;
+                        }
                     }
                     notifyListener(listener);
                 }
@@ -462,7 +597,8 @@ final class EpgManager {
         });
     }
 
-    private LoadedGuide loadGuide(String sourceUrl, CacheSlot slot,StoredGuide stored,boolean force) throws Exception {
+    private LoadedGuide loadGuide(String sourceUrl, CacheSlot slot, StoredGuide stored, boolean force,
+            PreviewListener onParsed) throws Exception {
         SharedPreferences preferences = context.getSharedPreferences(CACHE_PREFS,
                 Context.MODE_PRIVATE);
         boolean cacheMatches = sourceUrl.equals(preferences.getString(slot.sourceKey, ""));
@@ -475,6 +611,7 @@ final class EpgManager {
                 cachedGuide = readCache(slot.file);
                 if (cachedGuide != null && !cachedGuide.programsByChannel.isEmpty()) {
                     resolveLogos(cachedGuide, cachedUrl);
+                    onParsed.onReady(cachedGuide);
                     saveDatabase(sourceUrl,cachedUrl,cachedGuide,slot.file.lastModified());
                     if (isCacheFresh(slot.file)) return new LoadedGuide(cachedGuide, cachedUrl);
                 }
@@ -494,21 +631,25 @@ final class EpgManager {
                 AppLog.w(TAG, "Primary EPG unavailable; trying fallback", primaryError);
                 remote = downloadUsableGuide(FALLBACK_URL, previous, slot.file, force, cachedGuide);
             }
-            Download downloaded = remote.download;
-            if (downloaded.notModified) {
-                refreshCacheValidation(slot, downloaded.metadata, downloaded.url);
-                android.content.ContentValues validated=new android.content.ContentValues();
-                validated.put("validated",System.currentTimeMillis());validated.put("resolved",downloaded.url);
-                database.getWritableDatabase().update("sources",validated,"source=?",new String[]{sourceUrl});
-                return new LoadedGuide(cachedGuide, downloaded.url);
+            try (Download downloaded = remote.download) {
+                if (downloaded.notModified) {
+                    refreshCacheValidation(slot, downloaded.metadata, downloaded.url);
+                    android.content.ContentValues validated=new android.content.ContentValues();
+                    validated.put("validated",System.currentTimeMillis());validated.put("resolved",downloaded.url);
+                    database.getWritableDatabase().update("sources",validated,"source=?",new String[]{sourceUrl});
+                    return new LoadedGuide(cachedGuide, downloaded.url);
+                }
+                Guide parsed = remote.guide;
+                resolveLogos(parsed, downloaded.url);
+                onParsed.onReady(parsed);
+                try{saveDatabase(sourceUrl,downloaded.url,parsed,System.currentTimeMillis());}
+                catch(android.database.SQLException cacheError){AppLog.w(TAG,"SQLite EPG write failed; using downloaded guide",cacheError);}
+                if (downloaded.file.length() <= MAX_CACHE_BYTES) {
+                    try{writeCache(slot, downloaded.file, sourceUrl, downloaded.url,downloaded.metadata);}
+                    catch(IOException cacheError){AppLog.w(TAG,"XML backup unavailable; SQLite EPG retained",cacheError);}
+                }
+                return new LoadedGuide(parsed, downloaded.url);
             }
-            Guide parsed = remote.guide;
-            resolveLogos(parsed, downloaded.url);
-            try{saveDatabase(sourceUrl,downloaded.url,parsed,System.currentTimeMillis());}
-            catch(android.database.SQLException cacheError){AppLog.w(TAG,"SQLite EPG write failed; using downloaded guide",cacheError);}
-            try{writeCache(slot, downloaded.bytes, sourceUrl, downloaded.url,downloaded.metadata);}
-            catch(IOException cacheError){AppLog.w(TAG,"XML backup unavailable; SQLite EPG retained",cacheError);}
-            return new LoadedGuide(parsed, downloaded.url);
         } catch (Exception downloadError) {
             if (cachedGuide != null && !cachedGuide.programsByChannel.isEmpty()) {
                 AppLog.w(TAG, "Using stale EPG cache for " + sourceUrl, downloadError);
@@ -526,12 +667,19 @@ final class EpgManager {
     private ValidatedDownload downloadUsableGuide(String source, RemoteFileMetadata previous,
             File cache, boolean force, Guide cached) throws Exception {
         Download downloaded=download(source,previous,cache,force);
-        Guide parsed=downloaded.notModified?cached:parse(downloaded.bytes);
-        // HTTP 200 may be a proxy error page or an XMLTV file with no usable
-        // programmes. Validate before choosing a source or replacing good cache.
-        if(parsed==null||parsed.programsByChannel.isEmpty())
-            throw new IOException(downloaded.notModified?"节目单缓存不可用":"节目单没有有效节目内容");
-        return new ValidatedDownload(downloaded,parsed);
+        boolean valid = false;
+        try {
+            Guide parsed = downloaded.notModified ? cached : parse(new FileInputStream(downloaded.file));
+            if (workerGeneration != refreshGeneration)
+                throw new IOException("节目单刷新已被新的保存替代");
+            // Validate the guide before choosing a source or replacing good cache.
+            if (parsed == null || parsed.programsByChannel.isEmpty())
+                throw new IOException(downloaded.notModified ? "节目单缓存不可用" : "节目单没有有效节目内容");
+            valid = true;
+            return new ValidatedDownload(downloaded, parsed);
+        } finally {
+            if (!valid) downloaded.close();
+        }
     }
 
     private static void resolveLogos(Guide next, String sourceUrl) {
@@ -542,8 +690,20 @@ final class EpgManager {
         }
     }
 
-    private void publish(Guide next, List<String> sourceUrls) {
+    private void offerPreview(Guide next, int generation, String origin) {
+        if (next.programsByChannel.isEmpty()) return;
+        synchronized (this) {
+            if (generation != refreshGeneration) return;
+            preview = next;
+        }
+        AppLog.i(TAG, "EPG preview origin=" + origin + " channels=" + next.programsByChannel.size());
+        notifyListener(previewListener);
+    }
+
+    private void publish(Guide next, List<String> sourceUrls, String signature) {
         guide = next;
+        preview = null;
+        guideSources = signature;
         loadedUrl = joinSources(sourceUrls);
         lastError = "";
         AppLog.i(TAG, "EPG loaded source=" + loadedUrl
@@ -557,6 +717,23 @@ final class EpgManager {
         copy.logosByChannel.putAll(source.logosByChannel);
         copy.programsByChannel.putAll(source.programsByChannel);
         return copy;
+    }
+
+    private static Guide retainPriority(Guide previous, Channel[] channels) {
+        Guide retained = new Guide();
+        for (Channel channel : channels) {
+            String id = channelIdFor(previous, channel);
+            if (id == null) continue;
+            List<Program> programs = previous.programsByChannel.get(id);
+            if (programs == null) continue;
+            retained.programsByChannel.put(id, programs);
+            retained.channelByAlias.put(normalize(channel.name), id);
+            if (channel.epgId != null && !channel.epgId.isEmpty())
+                retained.channelByAlias.put(normalize(channel.epgId), id);
+            String logo = previous.logosByChannel.get(id);
+            if (logo != null) retained.logosByChannel.put(id, logo);
+        }
+        return retained;
     }
 
     private static void mergeGuide(Guide target, Guide incoming) {
@@ -672,9 +849,7 @@ final class EpgManager {
     private Guide readCache(File file) throws Exception {
         RemoteFileMetadata.recover(file);
         if (!file.isFile() || file.length() == 0L) return null;
-        if (file.length() > MAX_DOWNLOAD_BYTES) throw new IOException("节目单文件超过 8 MB");
-        // Avoid ByteArrayOutputStream growth and its full-size toByteArray copy
-        // while the old guide and video decoder are still using the heap.
+        if (file.length() > MAX_CACHE_BYTES) throw new IOException("节目单文件超过 8 MB");
         try (InputStream input = new FileInputStream(file)) {
             return parse(input);
         }
@@ -696,9 +871,9 @@ final class EpgManager {
         return day.getTimeInMillis();
     }
 
-    private void writeCache(CacheSlot slot, byte[] bytes, String sourceUrl, String resolvedUrl,
+    private void writeCache(CacheSlot slot, File file, String sourceUrl, String resolvedUrl,
             RemoteFileMetadata metadata) throws IOException {
-        RemoteFileMetadata.writeAtomically(slot.file, bytes, "节目单");
+        RemoteFileMetadata.replaceAtomically(slot.file, file, "节目单");
         SharedPreferences preferences = context.getSharedPreferences(
                 CACHE_PREFS, Context.MODE_PRIVATE);
         // Keep the cache file and its source identity in sync across cold starts.
@@ -721,18 +896,23 @@ final class EpgManager {
         AppLog.i(TAG, "EPG unchanged; reused validated cache");
     }
 
-    private static final class Download {
-        final byte[] bytes;
+    private static final class Download implements java.io.Closeable {
+        final File file;
         final String url;
         final RemoteFileMetadata metadata;
         final boolean notModified;
 
-        Download(byte[] bytes, String url, RemoteFileMetadata metadata,
+        Download(File file, String url, RemoteFileMetadata metadata,
                 boolean notModified) {
-            this.bytes = bytes;
+            this.file = file;
             this.url = url;
             this.metadata = metadata;
             this.notModified = notModified;
+        }
+
+        @Override public void close() {
+            if (file != null && file.exists() && !file.delete())
+                AppLog.w(TAG, "Unable to remove temporary EPG");
         }
     }
 
@@ -768,7 +948,7 @@ final class EpgManager {
                     "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 nTv/1.6");
             connection.setRequestProperty("Accept",
                     "application/xml,text/xml,application/gzip,*/*");
-            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("Accept-Encoding", "gzip");
             if (reusableCache) previous.applyConditionalHeaders(connection, sourceUrl);
             try {
                 int status = connection.getResponseCode();
@@ -793,18 +973,23 @@ final class EpgManager {
                 }
                 RemoteFileMetadata response = RemoteFileMetadata.fromResponse(
                         connection, sourceUrl);
-                if (response.contentLength > MAX_DOWNLOAD_BYTES) {
-                    throw new IOException("节目单文件超过 8 MB");
+                if (response.contentLength > MAX_XML_BYTES) {
+                    throw new IOException("节目单文件超过下载上限");
                 }
-                byte[] body = readAll(connection.getInputStream());
-                response = response.verify(body, "节目单");
-                String resolved = GithubProxy.unwrap(current.toString());
-                if (previous != null && previous.appliesTo(sourceUrl)
-                        && previous.sameContent(response)
-                        && previous.matchesLocal(cachedFile)) {
-                    return new Download(null, resolved, response, true);
+                File body = File.createTempFile("epg-download-", ".tmp", context.getCacheDir());
+                boolean keep = false;
+                try {
+                    copyDownload(connection, body);
+                    response = response.verify(body, "节目单");
+                    String resolved = GithubProxy.unwrap(current.toString());
+                    if (reusableCache && previous.appliesTo(sourceUrl) && previous.sameContent(response)) {
+                        return new Download(null, resolved, response, true);
+                    }
+                    keep = true;
+                    return new Download(body, resolved, response, false);
+                } finally {
+                    if (!keep && !body.delete()) AppLog.w(TAG, "Unable to remove temporary EPG");
                 }
-                return new Download(body, resolved, response, false);
             } finally {
                 connection.disconnect();
                 if(activeDownload==connection)activeDownload=null;
@@ -826,7 +1011,7 @@ final class EpgManager {
                     "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 nTv/1.6");
             connection.setRequestProperty("Accept",
                     "application/xml,text/xml,application/gzip,*/*");
-            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("Accept-Encoding", "gzip");
             int status = connection.getResponseCode();
             return status >= 200 && status < 300 && previous.matchesRemote(
                     RemoteFileMetadata.fromResponse(connection, sourceUrl), cachedFile);
@@ -845,19 +1030,17 @@ final class EpgManager {
         return url;
     }
 
-    private static byte[] readAll(InputStream input) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        byte[] buffer = new byte[16 * 1024];
-        int total = 0;
-        int count;
-        while ((count = input.read(buffer)) != -1) {
-            total += count;
-            if (total > MAX_DOWNLOAD_BYTES) {
-                throw new IOException("节目单文件超过 8 MB");
+    private void copyDownload(HttpURLConnection connection, File destination) throws IOException {
+        try (InputStream input = new LimitedGuideInputStream(connection.getInputStream(), MAX_XML_BYTES);
+             FileOutputStream output = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[16 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                if (workerGeneration != refreshGeneration)
+                    throw new IOException("节目单刷新已被新的保存替代");
+                output.write(buffer, 0, count);
             }
-            output.write(buffer, 0, count);
         }
-        return output.toByteArray();
     }
 
     private static Guide parse(byte[] bytes) throws Exception {
@@ -868,7 +1051,7 @@ final class EpgManager {
     private static Guide parse(InputStream source) throws Exception {
         try (InputStream owned = source;
              PushbackInputStream header = new PushbackInputStream(new BufferedInputStream(
-                     new LimitedGuideInputStream(owned, MAX_DOWNLOAD_BYTES), 16 * 1024), 2)) {
+                     new LimitedGuideInputStream(owned, MAX_XML_BYTES), 16 * 1024), 2)) {
             int first = header.read(), second = header.read();
             if (second >= 0) header.unread(second);
             if (first >= 0) header.unread(first);
@@ -905,7 +1088,7 @@ final class EpgManager {
             Guide result = new Guide();
             String currentChannelId = null;
             long now = System.currentTimeMillis();
-            long today = dayStart(now);
+            ProgrammeTimes times = new ProgrammeTimes();
             int event;
             while ((event = parser.next()) != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.START_TAG && "channel".equals(parser.getName())) {
@@ -921,7 +1104,7 @@ final class EpgManager {
                 } else if (event == XmlPullParser.START_TAG
                         && "display-name".equals(parser.getName())
                         && currentChannelId != null) {
-                    String alias = normalize(parser.nextText());
+                    String alias = normalize(readDisplayName(parser));
                     if (alias.length() > 0) {
                         result.channelByAlias.put(alias, currentChannelId);
                     }
@@ -934,7 +1117,7 @@ final class EpgManager {
                     }
                 } else if (event == XmlPullParser.START_TAG
                         && "programme".equals(parser.getName())) {
-                    parseProgramme(parser, result, now, today);
+                    parseProgramme(parser, result, now, times);
                 }
             }
             for (List<Program> programs : result.programsByChannel.values()) {
@@ -949,11 +1132,22 @@ final class EpgManager {
             return result;
     }
 
-    private static void parseProgramme(XmlPullParser parser, Guide result, long now, long today)
+    private static String readDisplayName(XmlPullParser parser) throws Exception {
+        // Some XMLTV exporters emit bare ampersands in channel names.
+        parser.setFeature(XML_RELAXED, true);
+        try {
+            return parser.nextText();
+        } finally {
+            parser.setFeature(XML_RELAXED, false);
+        }
+    }
+
+    private static void parseProgramme(XmlPullParser parser, Guide result, long now,
+            ProgrammeTimes times)
             throws Exception {
         String channelId = xmlChannelId(parser.getAttributeValue(null, "channel"));
-        long start = parseXmlTvTime(parser.getAttributeValue(null, "start"));
-        long stop = parseXmlTvTime(parser.getAttributeValue(null, "stop"));
+        long start = times.parse(parser.getAttributeValue(null, "start"));
+        long stop = times.parse(parser.getAttributeValue(null, "stop"));
         String catchupId=parser.getAttributeValue(null,"catchup-id");
         String title = "未命名节目";
         int depth = parser.getDepth();
@@ -981,28 +1175,44 @@ final class EpgManager {
         programs.add(new Program(start, stop, title,catchupId));
     }
 
-    private static long parseXmlTvTime(String raw) {
-        if (raw == null) {
+    private static final class ProgrammeTimes {
+        private static final int MAX_ENTRIES = 4096;
+        private final SimpleDateFormat[] formats = {
+            new SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US),
+            new SimpleDateFormat("yyyyMMddHHmmssZ", Locale.US),
+            new SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
+        };
+        // Adjacent programmes share boundaries and many channels use the same slots.
+        private final Map<String, Long> parsed = new LinkedHashMap<String, Long>(64, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+                return size() > MAX_ENTRIES;
+            }
+        };
+
+        ProgrammeTimes() {
+            for (SimpleDateFormat format : formats) format.setLenient(false);
+        }
+
+        long parse(String raw) {
+            if (raw == null) return -1L;
+            String value = raw.trim();
+            Long cached = parsed.get(value);
+            if (cached != null) return cached;
+            long time = parseUncached(value);
+            parsed.put(value, time);
+            return time;
+        }
+
+        private long parseUncached(String value) {
+            for (SimpleDateFormat format : formats) {
+                try {
+                    Date date = format.parse(value);
+                    if (date != null) return date.getTime();
+                } catch (ParseException ignored) {
+                }
+            }
             return -1L;
         }
-        String value = raw.trim();
-        String[] patterns = new String[] { "yyyyMMddHHmmss Z", "yyyyMMddHHmmssZ",
-                "yyyyMMddHHmmss" };
-        for (String pattern : patterns) {
-            try {
-                SimpleDateFormat format = new SimpleDateFormat(pattern, Locale.US);
-                format.setLenient(false);
-                if (pattern.indexOf('Z') < 0) {
-                    format.setTimeZone(TimeZone.getDefault());
-                }
-                Date parsed = format.parse(value);
-                if (parsed != null) {
-                    return parsed.getTime();
-                }
-            } catch (ParseException ignored) {
-            }
-        }
-        return -1L;
     }
 
     private static String xmlChannelId(String raw){return raw==null?"":raw.trim();}

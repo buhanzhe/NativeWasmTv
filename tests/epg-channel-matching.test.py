@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import subprocess
 import tempfile
+import re
 
 root = Path(__file__).resolve().parents[1]
 src = (root / 'app/src/main/java/xiao/bu/tv/EpgManager.java').read_text(encoding='utf8')
@@ -10,7 +11,7 @@ src = (root / 'app/src/main/java/xiao/bu/tv/EpgManager.java').read_text(encoding
 def method(start, end):
     return src[src.index(start):src.index(end, src.index(start))]
 
-methods = method('    private static String channelIdFor(', '    private boolean restoringCache;')
+methods = method('    private static String channelIdFor(', '    private volatile boolean restoringCache;')
 methods += method('    private static void mergeGuide(', '    private static void notifyListener(')
 methods += method('    static long dayStart(', '    private void writeCache(')
 methods += src[src.index('    private static Guide parse('):src.rfind('\n}')]
@@ -18,7 +19,7 @@ methods += src[src.index('    private static Guide parse('):src.rfind('\n}')]
 java = r'''import java.util.*;import java.io.*;import java.text.*;import java.util.zip.*;import org.xmlpull.v1.XmlPullParser;
 public class EpgMatchingCheck {
  static final long KEEP_PAST_MS=14L*86400000,KEEP_FUTURE_MS=36L*3600000;
- static final int MAX_DOWNLOAD_BYTES=8*1024*1024,MAX_XML_BYTES=64*1024*1024;
+ CONSTANTS
  static class Xml {static XmlPullParser newPullParser(){return new org.kxml2.io.KXmlParser();}}
  static class Channel {String name,epgId;Channel(String name,String id){this.name=name;epgId=id;}}
  static class Program {
@@ -42,6 +43,12 @@ public class EpgMatchingCheck {
   String found=channelIdFor(g,new Channel(raw,id));check(Objects.equals(expected,found),raw+" / "+id+" -> "+found+", expected "+expected);
  }
  public static void main(String[] args)throws Exception{
+  ProgrammeTimes timestamps=new ProgrammeTimes();
+  long withOffset=timestamps.parse("20261203150000 +0800");
+  check(withOffset>0&&withOffset==timestamps.parse("20261203070000+0000"),"Equivalent XMLTV time zones diverged");
+  check(timestamps.parse("20261203150000 +0000")-withOffset==8*3600000L,"Time offset was ignored");
+  check(timestamps.parse("20260230000000 +0000")==-1,"Invalid timestamp was accepted");
+  check(withOffset==timestamps.parse("20261203150000 +0800"),"Repeated timestamp changed");
   for(String raw:new String[]{"CCTV4","CCTV-4 中文国际","CCTV4中文国际（亚洲）","CCTV4亚洲HD","CCTV4ASIA","中文国际","国际亚洲"})name(raw,"CCTV4");
   for(String raw:new String[]{"CCTV4欧洲","CCTV-4 中文国际（欧洲）","CCTV4EUO","CCTV4EUROPE","CCTV4EU","国际欧洲","中文国际欧洲频道"})name(raw,"CCTV4欧洲");
   for(String raw:new String[]{"CCTV4美洲","CCTV-4 中文国际（美洲）","CCTV4AME","CCTV4AMERICA","CCTV4AMERICAS","国际美洲","中文国际美洲HD"})name(raw,"CCTV4美洲");
@@ -59,6 +66,12 @@ public class EpgMatchingCheck {
   g.programsByChannel.put("Case.ID",Collections.singletonList(new Program()));
   lookup(g,"CCTV4K","Case.ID","Case.ID");
   Guide only4k=new Guide();add(only4k,"uhd.xmltv","CCTV4K超高清");
+  Guide names=parse("<tv><channel id='amp'><display-name>Blippi & Friends &amp; Kids</display-name></channel></tv>".getBytes("UTF-8"));
+  check("amp".equals(names.channelByAlias.get(normalize("Blippi & Friends & Kids"))),"Channel name with a bare ampersand is lost");
+  try {
+   parse("<tv><channel id='amp'><display-name>Blippi & Friends</display-name></channel><broken> & invalid </broken></tv>".getBytes("UTF-8"));
+   throw new AssertionError("Relaxed channel-name parsing leaked into the rest of the document");
+  } catch (org.xmlpull.v1.XmlPullParserException expected) {}
   lookup(only4k,"CCTV4",null,null);lookup(only4k,"CCTV4欧洲",null,null);lookup(only4k,"国际美洲",null,null);
   Guide onlyAsia=new Guide();add(onlyAsia,"asia.xmltv","CCTV4");lookup(onlyAsia,"国际欧洲",null,null);
   Guide headersMissing=new Guide();headersMissing.programsByChannel.put("CCTV4",Collections.singletonList(new Program()));
@@ -87,16 +100,16 @@ public class EpgMatchingCheck {
    lookup(parsed,"CCTV4中文国际",null,"CCTV4");
    lookup(parsed,"other","CCTV4CaseA","CCTV4CaseA");lookup(parsed,"other","CCTV4CaseB","CCTV4CaseB");
   }
-  // A near-limit disk backup must parse without allocating a full XML byte array.
+  // A guide larger than the XML backup limit must parse without filling the heap.
   File cache=File.createTempFile("epg-stream-",".xml");
   try {
    byte[] padding=new byte[16384];Arrays.fill(padding,(byte)' ');
    try(OutputStream file=new FileOutputStream(cache)){
     file.write("<tv><channel id=\"stream\"><display-name>Streaming</display-name></channel>".getBytes("UTF-8"));
-    for(int i=0;i<448;i++){file.write("<ignored>".getBytes("UTF-8"));file.write(padding);file.write("</ignored>".getBytes("UTF-8"));}
+    for(int i=0;i<576;i++){file.write("<ignored>".getBytes("UTF-8"));file.write(padding);file.write("</ignored>".getBytes("UTF-8"));}
     file.write("</tv>".getBytes("UTF-8"));
    }
-   check(cache.length()>7*1024*1024,"Streaming fixture too small");
+   check(cache.length()>8*1024*1024,"Streaming fixture too small");
    Guide streamed=parse(new FileInputStream(cache));
    check("stream".equals(streamed.channelByAlias.get("STREAMING")),"Streaming cache lost aliases");
    LimitedGuideInputStream exact=new LimitedGuideInputStream(new ByteArrayInputStream(new byte[8]),8);
@@ -108,13 +121,14 @@ public class EpgMatchingCheck {
    try(OutputStream file=new GZIPOutputStream(new FileOutputStream(cache))){
     file.write("<tv>".getBytes("UTF-8"));for(int i=0;i<MAX_XML_BYTES/padding.length+1;i++){file.write("<ignored>".getBytes("UTF-8"));file.write(padding);file.write("</ignored>".getBytes("UTF-8"));}file.write("</tv>".getBytes("UTF-8"));
    }
-   check(cache.length()<MAX_DOWNLOAD_BYTES,"Gzip fixture exceeds download limit");
+   check(cache.length()<MAX_XML_BYTES,"Gzip fixture exceeds download limit");
    try{parse(new FileInputStream(cache));throw new AssertionError("Unbounded gzip expansion accepted");}catch(Exception expected){check(expected.toString().contains("上限"),"Unexpected gzip failure: "+expected);}
   }finally{cache.delete();}
   System.out.println("PASS "+checks+" EPG identity checks: CCTV4 Asia/Europe/Americas, 4K/8K suffixes, exact opaque IDs, missing schedules and source priority");
   System.out.println("PASS streaming XML cache under a 16 MiB heap, exact/over-limit streams, gzip expansion limit and failure cleanup");
  }
-}'''.replace('METHODS', methods)
+}'''.replace('METHODS', methods).replace('CONSTANTS', '\n'.join(
+    re.findall(r'    private static final (?:int MAX_XML_BYTES|String XML_RELAXED) = .*;', src)))
 
 with tempfile.TemporaryDirectory() as folder:
     source = Path(folder) / 'EpgMatchingCheck.java'

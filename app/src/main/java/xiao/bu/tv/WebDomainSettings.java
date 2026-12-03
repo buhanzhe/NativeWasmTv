@@ -43,10 +43,11 @@ final class WebDomainSettings {
     private static JSONObject stored(SharedPreferences p,String domain) {
         if(domain==null)return new JSONObject();
         try{
-            String storage=storageKey(domain);
-            JSONObject saved=new JSONObject(p.getString(storage,"{}"));
+            JSONObject saved=new JSONObject(p.getString(storageKey(domain),"{}"));
             if("auto".equals(saved.optString("webViewUserAgent"))){
-                saved.put("webViewUserAgent","windows");p.edit().putString(storage,saved.toString()).apply();
+                // Normalize the legacy value in memory. A read must not overwrite
+                // a concurrent settings save with an earlier snapshot.
+                saved.put("webViewUserAgent","windows");
             }
             return saved;
         }

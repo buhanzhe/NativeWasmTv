@@ -17,8 +17,8 @@ class StartupMaintenanceCheck {
 static class SystemClock {static long now;static long elapsedRealtime(){return now;}}
 static class AppLog {static void i(String tag,String text){}}
 static final String TAG="test";
-boolean prepared,buffering,videoRenderingStarted,audioOnlyPlayback,playbackProgressObserved;
-boolean startupMaintenanceDestroyed,finishing;int playRequestId=1,calls;long lastStartupMaintenanceAt;
+boolean prepared,buffering,videoRenderingStarted,audioOnlyPlayback,playbackProgressObserved,loadingActive;
+boolean startupMaintenanceDestroyed,finishing;int playRequestId=1,calls,epgEarly;long lastStartupMaintenanceAt;
 float cpu;String systemCpuMetricSource="proc";
 boolean isFinishing(){return finishing;}float sampleSystemCpuUsage(){return cpu;}
 class Root {
@@ -36,6 +36,7 @@ METHOD
 static void check(boolean ok){if(!ok)throw new AssertionError();}
 static StartupMaintenanceCheck create(){SystemClock.now=0;return new StartupMaintenanceCheck();}
 void catalog(){deferStartupMaintenance("catalog-refresh",()->calls++,15000L);}
+void epg(){deferStartupMaintenance("epg",()->calls++,15000L,()->epgEarly++);}
 public static void main(String[] args){
 StartupMaintenanceCheck s=create();s.prepared=s.videoRenderingStarted=true;s.catalog();
 s.root.advance(4000,false);check(s.calls==1);s.root.advance(90000,false);check(s.calls==1);
@@ -50,6 +51,24 @@ s=create();s.catalog();s.startupMaintenanceDestroyed=true;s.root.advance(90000,f
 s=create();s.catalog();s.finishing=true;s.root.advance(90000,false);check(s.calls==0);
 s=create();s.cpu=99;s.deferStartupMaintenance("update-check",()->sUnused(),60000L);
 s.root.advance(59000,true);check(!s.root.queue.isEmpty());s.root.advance(60000,true);check(s.root.queue.isEmpty());
+s=create();s.cpu=69.9f;s.prepared=true;s.epg();
+s.root.advance(2000,false);check(s.epgEarly==0);
+s.videoRenderingStarted=true;s.loadingActive=true;
+s.root.advance(3000,false);check(s.epgEarly==0);
+s.loadingActive=false;s.buffering=true;
+s.root.advance(4000,false);check(s.epgEarly==0);
+s.buffering=false;s.root.advance(5000,false);check(s.epgEarly==1);
+s.root.advance(20000,false);check(s.epgEarly==1&&s.calls==0);
+for(float cpu:new float[]{70f,99f,-1f}){
+ s=create();s.cpu=cpu;s.prepared=s.videoRenderingStarted=true;s.epg();
+ s.root.advance(14000,false);check(s.epgEarly==0&&s.calls==0);
+ s.root.advance(15000,false);check(s.epgEarly==0&&s.calls==1);
+}
+s=create();s.cpu=20;s.systemCpuMetricSource="loadavg";s.prepared=s.videoRenderingStarted=true;s.epg();
+s.root.advance(15000,false);check(s.epgEarly==0&&s.calls==1);
+s=create();s.cpu=90;s.prepared=s.videoRenderingStarted=true;s.epg();
+s.root.advance(6000,false);check(s.epgEarly==0);
+s.cpu=55;s.root.advance(7000,false);check(s.epgEarly==1&&s.calls==0);
 }static void sUnused(){}
 }
 '''.replace('METHOD', method)

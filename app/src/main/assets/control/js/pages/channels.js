@@ -247,10 +247,17 @@ function addRecommendedSource(source) {
 }
 
 function removePlaylistSource(index) {
-  if (mergeBusy || playlistFileBusy) return;
-  playlistSources.splice(index, 1);
-  saveChannelDraft();
-  renderPlaylistSources();
+  var source = playlistSources[index];
+  if (!source || mergeBusy || playlistFileBusy) return;
+  var name = String(source.name || "").trim();
+  NtvDialogs.confirm("确定删除" + (name ? "频道来源“" + name + "”" : "这条频道来源") + "？", function (accepted) {
+    if (!accepted || mergeBusy || playlistFileBusy) return;
+    var currentIndex = playlistSources.indexOf(source);
+    if (currentIndex < 0) return;
+    playlistSources.splice(currentIndex, 1);
+    saveChannelDraft();
+    renderPlaylistSources();
+  });
 }
 
 function setPlaylistSourceEditing(source, editing) {
@@ -333,6 +340,7 @@ function renderPlaylistSources() {
       setPlaylistSourceEditing(this._source, !this._source._editing);
     };
     var remove = document.createElement("button");
+    remove.type = "button";
     remove.className = "source-delete";
     remove.textContent = "删除";
     remove.disabled = mergeBusy;
@@ -351,7 +359,7 @@ function renderPlaylistSources() {
     location.setAttribute("aria-label","频道源地址");
     location.type = "text";
     location.inputMode = "url";
-    location.placeholder = "频道列表地址或 RTP / UDP / RTSP 频道地址";
+    location.placeholder = "频道列表地址或 RTP / UDP / RTSP / RTMP 频道地址";
     location.value = source.location || "";
     location.disabled = mergeBusy;
     location._source = source;
@@ -637,6 +645,10 @@ function playlistFormatError(source, line, value, reason) {
   return error;
 }
 
+function isDirectLiveSource(value) {
+  return /^(rtp|udp|rtsp|rtmps?|rtmpt):\/\//i.test(value);
+}
+
 function playlistAddressProblem(value, sourceLocation) {
   var text = String(value || "").replace(/^\s+|\s+$/g, "");
   if (!text) return "请填写地址，或通过“本地”按钮选择频道文件";
@@ -650,7 +662,7 @@ function playlistAddressProblem(value, sourceLocation) {
   if (/^webview:\/\//i.test(text) && !sourceLocation) text = text.replace(/^webview:\/\//i, "");
   var absolute = /^(https?|rtmps?|rtmpt|rtsp|rtp|udp|tvbus|sop):\/\/([^/?#]+)/i.exec(text);
   if (absolute) {
-    if (/^(rtp|udp|rtsp)$/i.test(absolute[1])) {
+    if (isDirectLiveSource(text)) {
       // Legacy URL constructors can reject native protocols. Validate the endpoint
       // without rewriting multicast @ notation, IPv6, ports or query parameters.
       var authority = absolute[2].substring(absolute[2].lastIndexOf("@") + 1),
@@ -713,7 +725,7 @@ function githubProxySourceUrl(value) {
 }
 
 function requestPlaylistText(source, done, browserFirst, sharedDeadline) {
-  if (/^(rtp|udp|rtsp):\/\//i.test(source.location)) {
+  if (isDirectLiveSource(source.location)) {
     done(null, "#EXTM3U\n#EXTINF:-1," + String(source.name || "直播频道").replace(/[\r\n]/g, " ")
       + "\n" + source.location + "\n");
     return;
@@ -996,14 +1008,17 @@ function canonicalPlaylistText(value) {
 }
 
 function canonicalPlaylistUrl(value) {
-  var local = String(value || "").trim();
-  if (isLocalMediaUrl(local)) return "file:" + local.substring(5).replace(/ /g, "%20");
-  var text = String(value || "")
-    .replace(/^webview:\/\//i, "")
-    .replace(/#.*$/, "")
-    .replace(/\/$/, "")
-    .toLowerCase();
-  return text;
+  var text = String(value || "").trim();
+  if (isLocalMediaUrl(text)) return "file:" + text.substring(5).replace(/ /g, "%20");
+  var webPage = /^webview:\/\//i.test(text);
+  if (webPage) text = text.slice("webview://".length);
+  var fragment = text.indexOf("#"), route = "";
+  if (fragment >= 0) {
+    var suffix = text.slice(fragment);
+    if (webPage || /^#[/!]/.test(suffix)) route = suffix;
+    text = text.slice(0, fragment);
+  }
+  return text.replace(/\/+$/, "").toLowerCase() + route;
 }
 
 function mergePhoneEntries(results) {
@@ -1361,7 +1376,7 @@ function cleanEpgUrls() {
   for (var i = 0; i < epgUrls.length; i++) {
     var value = String(epgUrls[i] || "").replace(/^\s+|\s+$/g, "");
     if (!value) continue;
-    var problem = /^(rtp|udp|rtsp):\/\//i.test(value) ? "直播流或组播地址不能作为节目单地址" : playlistAddressProblem(value, true);
+    var problem = isDirectLiveSource(value) ? "直播流或组播地址不能作为节目单地址" : playlistAddressProblem(value, true);
     if (problem) throw new Error("节目单地址 " + (i + 1) + "：" + problem);
     if (!seen[value]) {
       seen[value] = true;

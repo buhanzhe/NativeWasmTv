@@ -801,18 +801,23 @@ test('RTP and UDP multicast survive TXT, M3U and legacy browser import', () => {
   assert.throws(() => c.cleanEpgUrls(), /组播地址不能作为节目单地址/);
 });
 
-test('direct multicast sources merge and push as channels without HTTP playlist reads', () => {
+test('direct multicast and RTMP sources merge and push as channels without HTTP playlist reads', () => {
   const b = browser('channels'), c = b.context;
   c.state = {settings:{structuredPlaylistImport:true}};
-  const urls = ['rtp://225.1.2.47:10276', 'udp://@239.1.2.3:1234'];
-  c.playlistSources = urls.map((location, i) => ({id:'multicast'+i, name:'组播'+i, location, enabled:true}));
+  const rtmp = 'rtmp://stream.example.com:1935/live/Key?token=a%2Bb&x=1,2';
+  const urls = ['rtp://225.1.2.47:10276', 'udp://@239.1.2.3:1234', rtmp];
+  c.playlistSources = urls.map((location, i) => ({id:'live'+i, name:'直播'+i, location, enabled:true}));
+  assert.equal(c.playlistAddressProblem(rtmp, true), '');
+  assert.notEqual(c.playlistAddressProblem('rtmp://stream.example.com:70000/live/Key', true), '');
   c.mergeAndPushPlaylistSources();
   const merges = b.requests.filter(r => r.url === '/api/playlist/merge');
   assert.equal(merges.length, 1);
   const payload = JSON.parse(merges[0].body);
   assert.deepEqual(payload.sources.map(row => row.location), urls);
   assert.deepEqual(payload.sourcePlaylists.map(row => row.channels[0].urls[0]), urls);
-  assert.equal(b.requests.filter(r => /playlist\/source|^(rtp|udp):/.test(r.url)).length, 0);
+  assert.equal(b.requests.filter(r => /playlist\/source|^(rtp|udp|rtmp):/.test(r.url)).length, 0);
+  c.epgUrls = [rtmp];
+  assert.throws(() => c.cleanEpgUrls(), /节目单地址/);
 });
 
 test('carrier RTSP SMIL URLs retain their empty query in TXT, M3U and direct-source imports', () => {
@@ -1354,6 +1359,28 @@ test('media cover refreshes after async artwork arrival and clears on a new audi
   assert.equal(b.elements.get('mediaBackdropImage').hidden, true);
 });
 
+test('CNR radio channels retain distinct hash routes through phone merge', () => {
+  const c = browser('channels').context;
+  const source = {location:'file:///stations.txt', name:'广播电台'};
+  const stations = ['中国之声', '经济之声', '音乐之声'];
+  const urls = [1, 2, 4].map((id, index) =>
+    'webview://https://m.cnr.cn/#/subpages/pages/audioDetails/audioDetails?tabsIndex=0&index='
+      + index + '&id=' + id);
+  const txt = ['广播电台,#genre#', ...stations.map((name, index) =>
+    name + ',' + urls[index])].join('\n');
+  const parsed = c.parsePlaylistOnPhone(txt, source);
+  const merged = c.mergePhoneEntries([parsed, parsed]);
+  assert.deepEqual(Array.from(merged.channels, channel => channel.name), stations);
+  assert.deepEqual(Array.from(merged.channels, channel => Array.from(channel.urls)),
+    urls.map(url => [url]));
+  const roundTrip = c.parsePlaylistOnPhone(c.buildMergedM3u(merged).text, source);
+  assert.deepEqual(Array.from(roundTrip.entries, entry => entry.url), urls);
+  assert.notEqual(c.canonicalPlaylistUrl('https://example.test/#!/radio/A'),
+    c.canonicalPlaylistUrl('https://example.test/#!/radio/a'));
+  assert.equal(c.canonicalPlaylistUrl('https://example.test/live.m3u8#a'),
+    c.canonicalPlaylistUrl('https://example.test/live.m3u8#b'));
+});
+
 test('SomaFM radio M3U retains all 10 streams and artwork through phone merge', () => {
   const c = browser('channels').context;
   const text = fs.readFileSync(path.join(__dirname, 'fixtures/somafm.m3u'), 'utf8');
@@ -1467,12 +1494,29 @@ test('fill mode saves and remains selected alongside existing aspect modes', () 
   save.respond({ok:true});c.state.settings.videoScaleMode='4:3';c.renderPageState();
   assert.equal(b.elements.get('videoScale').value,'4:3');
 });
-test('deleting the last custom source can refresh an empty catalogue and retry after failure', () => {
+test('deleting a channel source requires confirmation and can refresh an empty catalogue', () => {
   const b=browser('channels'),c=b.context;
-  c.playlistSources=[{id:'last',name:'last',location:'https://example.com/list.m3u',enabled:true}];
+  c.playlistSources=[{id:'last',name:'浏览器书签',location:'https://example.com/list.m3u',enabled:true}];
   let saved=0,reads=0;c.saveChannelDraft=()=>{saved++;};
   c.requestPlaylistText=()=>{reads++;};
-  c.removePlaylistSource(0);assert.equal(c.playlistSources.length,0);assert.equal(saved,1);
+  let decide;
+  c.NtvDialogs.confirm = (message, done) => {
+    assert.equal(message, '确定删除频道来源“浏览器书签”？');
+    decide = done;
+  };
+  c.renderPlaylistSources();
+  const button = b.elements.get('playlistSources').children[0].children[0].children
+    .find(node => node.className === 'source-delete');
+  button.onclick();
+  assert.equal(c.playlistSources.length,1);
+  assert.equal(saved,0);
+  decide(false);
+  assert.equal(c.playlistSources.length,1);
+  assert.equal(saved,0);
+  button.onclick();
+  decide(true);
+  assert.equal(c.playlistSources.length,0);
+  assert.equal(saved,1);
   c.mergeAndPushPlaylistSources();
   let request=b.requests.filter(r=>r.url==='/api/settings').pop();
   assert.deepEqual(JSON.parse(request.body).playlistSources,[]);assert.equal(reads,0);
@@ -1480,6 +1524,19 @@ test('deleting the last custom source can refresh an empty catalogue and retry a
   request.onerror();assert.equal(c.mergeBusy,false);assert.equal(b.elements.get('mergeButton').disabled,false);
   c.mergeAndPushPlaylistSources();request=b.requests.filter(r=>r.url==='/api/settings').pop();
   request.respond({ok:true});assert.equal(c.mergeBusy,false);assert.equal(c.channelBaseSources,'[]');
+});
+test('confirming source deletion cannot remove a replacement row', () => {
+  const c = browser('channels').context;
+  c.playlistSources = [{name:'原来源'}];
+  let decide;
+  c.NtvDialogs.confirm = (message, done) => { decide = done; };
+  c.saveChannelDraft = () => assert.fail('No deletion should be saved');
+  c.removePlaylistSource(0);
+  const replacement = {name:'新来源'};
+  c.playlistSources = [replacement];
+  decide(true);
+  assert.equal(c.playlistSources.length, 1);
+  assert.equal(c.playlistSources[0], replacement);
 });
 test('phone merge preserves DIYP catchup templates separately for each live line', () => {
   const b=browser('channels'),c=b.context;

@@ -1,13 +1,16 @@
 (function () {
   "use strict";
   function extractUrls(text) {
-    var matches = String(text || "").match(/(?:https?|tvbus|sop):\/\/[^\s<>"'`，。；！？【】]+/gi) || [], result = [];
+    var matches = String(text || "").match(/(?:https?|tvbus|sop|rtmps?|rtmpt):\/\/[^\s<>"'`，。；！？【】]+/gi) || [], result = [];
     matches.forEach(function (url) {
       url = url.replace(/[.,;!?）]+$/, "");
       while (/\)$/.test(url) && (url.match(/\)/g) || []).length > (url.match(/\(/g) || []).length) url = url.slice(0, -1);
       if (result.indexOf(url) < 0) result.push(url);
     });
     return result;
+  }
+  function isDirectPlayUrl(url) {
+    return /^(tvbus|sop|rtmps?|rtmpt):\/\//i.test(url);
   }
   window.quickAddExtractUrls = extractUrls;
   var fab = document.createElement("button");
@@ -91,7 +94,7 @@
     var row = document.createElement("div"), title = document.createElement("p"), select = document.createElement("select"), button = document.createElement("button");
     row.className = "quick-add-result"; title.textContent = label; row.appendChild(title);
     var options = { image: "投送图片", playlist: "添加并刷新频道", play: "直接播放媒体", web: "作为网页播放", apk: "推送并安装 APK", js: "保存到 Ku9 js 目录", tvbus: "安装 TVBus JAR 插件（含可执行代码）" };
-    var keys = action.file ? [kind] : /^(tvbus|sop):\/\//i.test(label) ? ["play"] : ["playlist", "play", "web"];
+    var keys = action.file ? [kind] : isDirectPlayUrl(label) ? ["play"] : ["playlist", "play", "web"];
     keys.forEach(function (key) { var option = document.createElement("option"); option.value = key; option.textContent = options[key]; select.appendChild(option); });
     select.value = kind; select.setAttribute("aria-label", "操作方式"); row.appendChild(select);
     button.textContent = "确认执行";
@@ -105,15 +108,16 @@
   el("quickAddDetect").onclick = function () {
     var urls = extractUrls(el("quickAddText").value);
     el("quickAddResults").textContent = "";
-    status(urls.length ? "已提取 " + urls.length + " 个网址，可逐项确认操作。HTML、M3U8 可手动更改识别方式。" : "未找到 HTTP、TVBus 或 SOP 网址");
+    status(urls.length ? "已提取 " + urls.length + " 个网址，可逐项确认操作。HTML、M3U8 可手动更改识别方式。" : "未找到 HTTP、RTMP、TVBus 或 SOP 网址");
     urls.forEach(function (url) {
-      var path = url.split(/[?#]/)[0], kind = /^(tvbus|sop):\/\//i.test(url) ? "play" : /\.(txt|m3u|json)$/i.test(path) ? "playlist" : /\.(mp4|mkv|webm|mp3|m4a|aac|flac|wav|ogg|m3u8|ts|flv)$/i.test(path) ? "play" : "web";
+      var path = url.split(/[?#]/)[0], direct = isDirectPlayUrl(url);
+      var kind = direct ? "play" : /\.(txt|m3u|json)$/i.test(path) ? "playlist" : /\.(mp4|mkv|webm|mp3|m4a|aac|flac|wav|ogg|m3u8|ts|flv)$/i.test(path) ? "play" : "web";
       var select = result(url, kind, function (choice) {
         if (choice === "playlist") addSource(url);
         else { lock(true); status("正在打开播放…"); api("/api/control", { action: "quickPlay", url: url, web: choice === "web" }, done); }
       });
       // Read text candidates through the device to avoid browser CORS restrictions.
-      if (/\.(html?|m3u8|txt|m3u)$/i.test(path)) {
+      if (!direct && /\.(html?|m3u8|txt|m3u)$/i.test(path)) {
         var probe = new XMLHttpRequest(); probe.open("GET", "/api/playlist/source?location=" + encodeURIComponent(url), true); probe.timeout = 20000;
         probe.onload = function () {
           if (select._chosen || busy) return;

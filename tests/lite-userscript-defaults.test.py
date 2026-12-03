@@ -10,35 +10,38 @@ class Check {
  static JSONArray entries(SharedPreferences p)throws Exception{return new JSONArray(p.getString("web_view_user_scripts_v2","[]"));}
  public static void main(String[] args)throws Exception{
   Context c=new Context(args[0]);SharedPreferences p=c.prefs;
-  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==6);ok(p.getBoolean("web_view_user_script_enabled",false));
-  for(int i=0;i<6;i++){JSONObject script=entries(p).getJSONObject(i);ok(script.getString("source").contains("@run-at document-start"));ok(script.getBoolean("enabled"));ok(!script.getString("id").isEmpty());}
+  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==7);ok(p.getBoolean("web_view_user_script_enabled",false));
+  for(int i=0;i<7;i++){JSONObject script=entries(p).getJSONObject(i);ok(script.getString("source").contains("@run-at document-start"));ok(script.getBoolean("enabled"));ok(!script.getString("id").isEmpty());}
   String first=p.getString("web_view_user_scripts_v2","");LitePageScripts.installDefaults(c,p);ok(first.equals(p.getString("web_view_user_scripts_v2","")));
   String signature=LitePageScripts.signature(c);p.edit().putString("web_view_user_scripts_v2","[]").apply();
   LitePageScripts.installDefaults(c,p);ok(entries(p).length()==0);ok(!signature.equals(LitePageScripts.signature(c)));
   p.edit().putBoolean("web_view_user_script_enabled",false).apply();ok(LitePageScripts.signature(c).equals("disabled"));ok(LitePageScripts.forDocument(c,"https://example.org").isEmpty());
   c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("web_view_user_script_enabled",false).putString("web_view_user_script","window.owner=1").apply();
-  LitePageScripts.installDefaults(c,p);ok(!p.getBoolean("web_view_user_script_enabled",true));ok(entries(p).getJSONObject(0).getString("source").equals("window.owner=1"));ok(entries(p).length()==7);
+  LitePageScripts.installDefaults(c,p);ok(!p.getBoolean("web_view_user_script_enabled",true));ok(entries(p).getJSONObject(0).getString("source").equals("window.owner=1"));ok(entries(p).length()==8);
   c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v1",true).putBoolean("web_view_user_script_enabled",false).putString("web_view_user_scripts_v2","[]").apply();
-  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==4&&entries(p).getJSONObject(0).getString("id").equals("ntv-media-reactivity"));ok(!p.getBoolean("web_view_user_script_enabled",true));
+  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==5&&entries(p).getJSONObject(0).getString("id").equals("ntv-media-reactivity"));ok(!p.getBoolean("web_view_user_script_enabled",true));
   String upgraded=p.getString("web_view_user_scripts_v2","");LitePageScripts.installDefaults(c,p);ok(upgraded.equals(p.getString("web_view_user_scripts_v2","")));
   c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v2",true).putBoolean("web_view_user_script_enabled",false).putString("web_view_user_scripts_v2","[]").apply();
-  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==3&&entries(p).getJSONObject(0).getString("id").equals("ntv-tv-portal"));ok(!p.getBoolean("web_view_user_script_enabled",true));
+  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==4&&entries(p).getJSONObject(0).getString("id").equals("ntv-tv-portal"));ok(!p.getBoolean("web_view_user_script_enabled",true));
   for(boolean edited:new boolean[]{false,true}){
    c=new Context(args[0]);p=c.prefs;String old=new String(Files.readAllBytes(Paths.get(args[1])),"UTF-8");if(edited)old+="\n// owner edit";
    JSONArray prior=new JSONArray().put(new JSONObject().put("id","ntv-tv-portal").put("source",old).put("enabled",false));
    p.edit().putBoolean("builtin_site_userscripts_v3",true).putBoolean("web_view_user_script_enabled",false).putString("web_view_user_scripts_v2",prior.toString()).apply();
-   LitePageScripts.installDefaults(c,p);ok(entries(p).length()==3);JSONObject portal=entries(p).getJSONObject(0);ok(!portal.getBoolean("enabled"));ok(!p.getBoolean("web_view_user_script_enabled",true));ok(edited?portal.getString("source").equals(old):portal.getString("source").contains("@version 1.0.2"));
+   LitePageScripts.installDefaults(c,p);ok(entries(p).length()==4);JSONObject portal=entries(p).getJSONObject(0);ok(!portal.getBoolean("enabled"));ok(!p.getBoolean("web_view_user_script_enabled",true));ok(edited?portal.getString("source").equals(old):portal.getString("source").contains("@version 1.0.2"));
   }
-  c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v3",true).putString("web_view_user_scripts_v2","[]").apply();LitePageScripts.installDefaults(c,p);ok(entries(p).length()==2&&entries(p).getJSONObject(0).getString("id").equals("ntv-live-recovery"));
+  c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v3",true).putString("web_view_user_scripts_v2","[]").apply();LitePageScripts.installDefaults(c,p);ok(entries(p).length()==3&&entries(p).getJSONObject(0).getString("id").equals("ntv-live-recovery"));
   c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v4",true).putBoolean("web_view_user_script_enabled",false).putString("web_view_user_scripts_v2","[]").apply();
-  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==1&&entries(p).getJSONObject(0).getString("id").equals("ntv-douyu-mobile"));ok(!p.getBoolean("web_view_user_script_enabled",true));
+  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==2&&entries(p).getJSONObject(0).getString("id").equals("ntv-douyu-mobile"));ok(!p.getBoolean("web_view_user_script_enabled",true));
   p.edit().putString("web_view_user_scripts_v2","[]").apply();LitePageScripts.installDefaults(c,p);ok(entries(p).length()==0);
   for(boolean edited:new boolean[]{false,true}){
    c=new Context(args[0]);p=c.prefs;String old=new String(Files.readAllBytes(Paths.get(args[2])),"UTF-8");if(edited)old+="\n// owner edit";
    p.edit().putBoolean("builtin_site_userscripts_v4",true).putBoolean("builtin_site_userscripts_v5",true).putString("web_view_user_scripts_v2",new JSONArray().put(new JSONObject().put("id","ntv-douyu-mobile").put("source",old).put("enabled",false)).toString()).apply();
-   LitePageScripts.installDefaults(c,p);ok(entries(p).length()==1);JSONObject item=entries(p).getJSONObject(0);ok(!item.getBoolean("enabled"));ok(edited?item.getString("source").equals(old):item.getString("source").contains("@version 1.0.1"));
+   LitePageScripts.installDefaults(c,p);ok(entries(p).length()==2);JSONObject item=entries(p).getJSONObject(0);ok(!item.getBoolean("enabled"));ok(edited?item.getString("source").equals(old):item.getString("source").contains("@version 1.0.1"));
   }
-  c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v4",true).putBoolean("builtin_site_userscripts_v5",true).putString("web_view_user_scripts_v2","[]").apply();LitePageScripts.installDefaults(c,p);ok(entries(p).length()==0);
+  c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v4",true).putBoolean("builtin_site_userscripts_v5",true).putString("web_view_user_scripts_v2","[]").apply();LitePageScripts.installDefaults(c,p);ok(entries(p).length()==1&&entries(p).getJSONObject(0).getString("id").equals("ntv-huya-clean"));
+  c=new Context(args[0]);p=c.prefs;p.edit().putBoolean("builtin_site_userscripts_v4",true).putBoolean("builtin_site_userscripts_v5",true).putBoolean("builtin_site_userscripts_v6",true).putBoolean("web_view_user_script_enabled",false).putString("web_view_user_scripts_v2","[]").apply();
+  LitePageScripts.installDefaults(c,p);ok(entries(p).length()==1&&entries(p).getJSONObject(0).getString("id").equals("ntv-huya-clean"));ok(!p.getBoolean("web_view_user_script_enabled",true));
+  p.edit().putString("web_view_user_scripts_v2","[]").apply();LitePageScripts.installDefaults(c,p);ok(entries(p).length()==0);
   c=new Context(args[0]);p=c.prefs;JSONArray full=new JSONArray();for(int i=0;i<32;i++)full.put(new JSONObject().put("source","owner"+i));
   p.edit().putString("web_view_user_scripts_v2",full.toString()).apply();LitePageScripts.installDefaults(c,p);ok(entries(p).length()==32);ok(entries(p).getJSONObject(31).getString("source").equals("owner31"));
   c=new Context(args[0]);p=c.prefs;p.edit().putString("web_view_user_scripts_v2","broken owner data").apply();LitePageScripts.installDefaults(c,p);

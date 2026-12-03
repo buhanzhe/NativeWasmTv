@@ -51,11 +51,11 @@ public class SwipeOwnershipCheck {
  Web webSourceView=new Web();View videoView=new View(),channelBar=new View(),epgList=new View(),channelListPanel=new View();
  Epg epgAdapter=new Epg();boolean channelSwitchAnimating,gestureReboundAnimating,playingDiscoveredWebStream;
  boolean playbackGestureVod,playbackGestureVertical=true,playbackGestureHorizontal,playbackGestureTracking=true,playbackGestureControls;
- int playbackGestureAction=1,playRequestId=10,switches,nativeSwipes,restores;Runnable finishGestureRebound=()->{};
+ int playbackGestureAction=1,playRequestId=10,concealedVideoRequestId=-1,switches,nativeSwipes,restores;Runnable finishGestureRebound=()->{};
  Runnable commitRelativeChannelSwitch=()->{};
- class Frame {View image=new View();boolean preview,defer,failed;Runnable waiting;
+ class Frame {View image=new View();boolean preview,defer,failed,cleared;Runnable waiting;
   void capture(Runnable r){image.y=webSourceView.y;if(defer)waiting=r;else r.run();}View animationView(){return failed?null:image;}
-  boolean isSwipePreview(){return preview;}void clear(){preview=false;}void finishPreview(){preview=false;}}
+  boolean isSwipePreview(){return preview;}void clear(){preview=false;cleared=true;}void finishPreview(){preview=false;}}
  Frame webLastFrame;void ensureWebLastFrame(){if(webLastFrame==null)webLastFrame=new Frame();}
  boolean isFinishing(){return false;}boolean isAudioArtworkInteractive(){return false;}
  void switchRelative(int direction){switches+=direction;playRequestId++;webSourceView.swipe.bind(playRequestId);}
@@ -92,13 +92,20 @@ public class SwipeOwnershipCheck {
   check(!a.webSourceView.isChannelSwipeActive()&&a.switches==0,"cancelled pending capture restarted swipe");
   a=new SwipeOwnershipCheck();a.channelListPanel.visibility=View.GONE;a.ensureWebLastFrame();a.webLastFrame.failed=true;
   a.animateRelativeChannelSwitch(1,0,-1);check(!a.webSourceView.isChannelSwipeActive()&&a.switches==1,"failed snapshot retained reservation or lost channel navigation");
+  a=new SwipeOwnershipCheck();
+  SwipeOwnershipCheck delayed=a;
+  a.animateWebChannelSwipe(1,0,()->delayed.concealedVideoRequestId=delayed.playRequestId+1);
+  a.webLastFrame.image.animation.finish();
+  check(!a.webLastFrame.cleared&&a.webSourceView.isChannelSwipeActive(),
+    "swipe completion cleared the new cover before its profile flush");
   System.out.println("PASS "+checks+" swipe ownership checks: hidden EPG, committed UP, pending rebound, late preview/cleanup, offscreen load, native routing and short gesture");
  }
 }'''
 }
 files['xiao/bu/tv/SwipeOwnershipCheck.java']=files['xiao/bu/tv/SwipeOwnershipCheck.java'].replace('METHODS','\n'.join(method(s) for s in [
  '    private void animateRelativeChannelSwitch(final int offset, final float x,',
- '    private boolean animateWebChannelSwipe(', '    private void resetPlaybackGesture(',
+ '    private boolean animateWebChannelSwipe(', '    private boolean ownsChannelPresentation(',
+ '    private void resetPlaybackGesture(',
  '    private void setPlaybackLayerTranslation(', '    private void resetPlaybackLayerImmediately()',
  '    private static void resetPlaybackLayerImmediately(View view)']))
 jdk=Path(os.environ.get('JAVA_HOME','C:/Users/Administrator/.jdks/jbr-17.0.14'))/'bin'

@@ -22,7 +22,7 @@ class BackgroundCheck {
  static class NtvApplication {boolean visible;boolean hasVisibleActivities(){return visible;}}
  static class LegacyWebSession {static LegacyWebSession current;boolean active,foreground;}
  static class Proxy {boolean paused;void setPlaybackSuspended(boolean value){paused=value;}}
- static class Log {static void i(String tag,String text){}static void w(String tag,String text,Exception e){}}
+ static class AppLog {static void i(String tag,String text){}static void w(String tag,String text,Exception e){}}
  static class TextUtils {static boolean equals(String a,String b){return java.util.Objects.equals(a,b);}}
  static final String TAG="test";
  NtvApplication app=new NtvApplication();Object root=new Object();boolean startupMaintenanceDestroyed;

@@ -9,3 +9,29 @@ for(const [name,title,path] of cases){results.children=[];picker.files=[{name,si
 for(const f of [{name:'file.exe',size:1},{name:'empty.png',size:0},{name:'huge.jpg',size:9*1024*1024}]){const count=requests.length;picker.files=[f];picker.onchange();assert.equal(requests.length,count);assert.equal(results.children.length,0,'Rejected file clears stale executable action');assert(/不支持|为空|上限/.test(nodes.get('quickAddStatus').textContent))}
 picker.files=[{name:'相册图片',type:'image/jpeg',size:123}];results.children=[];picker.onchange();results.children[0].querySelector('button').onclick();assert(requests.at(-1).url.endsWith('name='+encodeURIComponent('相册图片.jpg')));
 console.log('PASS 16 upload classifications/routes, Chinese names, case-insensitive suffixes, unsupported/empty/oversized rejection');
+
+const playbackRequests = [];
+context.api = (path, body, done) => {
+  playbackRequests.push({path, ...body});
+  done(null, {ok:true});
+};
+const rtmpUrls = [
+  'rtmp://stream.example.com/live/Key?token=a%2Bb&x=1,2',
+  'rtmpt://stream.example.com/live/channel.m3u8',
+  'rtmps://stream.example.com:443/live/Key'
+];
+const uploadCount = requests.length;
+context.document.getElementById('quickAddText').value = '直播地址\n' + rtmpUrls.join('\n');
+nodes.get('quickAddDetect').onclick();
+assert.equal(results.children.length, rtmpUrls.length);
+for (const [index, row] of results.children.entries()) {
+  const select = row.children[1];
+  assert.deepEqual(select.children.map(option => option.value), ['play']);
+  assert.equal(select.value, 'play');
+  row.querySelector('button').onclick();
+  assert.deepEqual(playbackRequests[index], {
+    path:'/api/control', action:'quickPlay', url:rtmpUrls[index], web:false
+  });
+}
+assert.equal(requests.length, uploadCount, 'RTMP must skip HTTP playlist probing');
+console.log('PASS RTMP URL extraction and direct playback routing');

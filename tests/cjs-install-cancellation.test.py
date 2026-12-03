@@ -14,7 +14,7 @@ static class Root {Runnable task;long delay;void postDelayed(Runnable r,long d){
 long pendingPluginTimingMs,pendingPluginTimingStart; String pendingPluginTimingTarget="A";
 CountDownLatch done=new CountDownLatch(1);
 static class SystemClock {static long elapsedRealtime(){return 100;}}
-static class Log {static void i(String a,String b){}static void e(String a,String b,Throwable c){}}
+static class AppLog {static void i(String a,String b){}static void e(String a,String b,Throwable c){}}
 static class TextUtils {static boolean equals(String a,String b){return java.util.Objects.equals(a,b);}}
 static class Channel {String name="channel";} Channel currentChannel(){return new Channel();}
 static class Toast {static final int LENGTH_LONG=1;static Toast makeText(Object a,String b,int c){return new Toast();}void show(){}}

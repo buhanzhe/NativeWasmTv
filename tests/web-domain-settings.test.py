@@ -63,7 +63,11 @@ class Check {
   p.data.put("web_domain_settings_other.test","{\"webViewUserAgent\":\"auto\",\"webViewResolution\":\"2k\"}");
   JSONObject migrated=WebDomainSettings.effective(p,b,defaults,true);
   check(migrated.getString("webViewUserAgent").equals("windows")&&migrated.getString("webViewResolution").equals("2k"),"legacy domain migration preserves its other settings");
-  check(new JSONObject(p.getString("web_domain_settings_other.test","")).getString("webViewUserAgent").equals("windows"),"domain migration persists");
+  check(p.writes==writes,"reading legacy settings must not write an old snapshot");
+  WebDomainSettings.save(p,b,new JSONObject().put("webViewLoadImages",false),true);
+  JSONObject saved=new JSONObject(p.getString("web_domain_settings_other.test",""));
+  check(saved.getString("webViewUserAgent").equals("windows")&&saved.getString("webViewResolution").equals("2k")
+    &&!saved.getBoolean("webViewLoadImages"),"explicit save persists the normalized legacy profile and its edits");
   System.out.println("PASS all domain web options, merge, global isolation, host boundaries, native fallback, package fallback, atomic validation and read-only navigation");
  }
 }'''}

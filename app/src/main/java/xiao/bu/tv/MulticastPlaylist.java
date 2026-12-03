@@ -3,12 +3,15 @@ package xiao.bu.tv;
 import java.io.IOException;
 import java.net.URI;
 
-/** A direct RTP/UDP/RTSP source is one channel, never an HTTP playlist download. */
+/** Treats a direct RTP, UDP, RTSP or RTMP source as one channel. */
 final class MulticastPlaylist {
     static boolean matches(String location) {
         return location != null && (location.regionMatches(true, 0, "rtp://", 0, 6)
                 || location.regionMatches(true, 0, "udp://", 0, 6)
-                || location.regionMatches(true, 0, "rtsp://", 0, 7));
+                || location.regionMatches(true, 0, "rtsp://", 0, 7)
+                || location.regionMatches(true, 0, "rtmp://", 0, 7)
+                || location.regionMatches(true, 0, "rtmpt://", 0, 8)
+                || location.regionMatches(true, 0, "rtmps://", 0, 8));
     }
 
     static boolean valid(String location) {
@@ -26,7 +29,7 @@ final class MulticastPlaylist {
     }
 
     static byte[] bytes(String name, String location) throws IOException {
-        if (!valid(location)) throw new IOException("RTP/UDP/RTSP 频道地址或端口无效");
+        if (!valid(location)) throw new IOException("直播频道地址或端口无效");
         String title = name == null || name.trim().isEmpty() ? "直播频道" : name;
         return ("#EXTM3U\n#EXTINF:-1," + title.replace('\r', ' ').replace('\n', ' ')
                 + "\n" + location + "\n").getBytes("UTF-8");

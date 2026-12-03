@@ -38,7 +38,7 @@ java = r'''class TransitionRoutingCheck {
  }
  Web webSourceView=new Web();boolean playingDiscoveredWebStream,webViewMinimalMode=true;
  static class Lite {boolean isRendering(){return true;}}
- Lite liteWebPlayback;int playRequestId=7;boolean isFinishing(){return false;}
+ Lite liteWebPlayback;int playRequestId=7,concealedVideoRequestId=-1;boolean isFinishing(){return false;}
  static class Bar {void removeCallbacks(Runnable r){}}
  Bar channelBar=new Bar();Runnable finishGestureRebound;boolean gestureReboundAnimating;
  static class Frame {void capture(Runnable r){r.run();}View animationView(){return new View();}void clear(){}}
@@ -50,26 +50,27 @@ java = r'''class TransitionRoutingCheck {
   w.ready=true;check(w.isChannelPresentationReady(7),"actual video did not release last frame");
   check(!w.isChannelPresentationReady(6),"stale page released last frame");
   w.revealForChannelTransition();check(!w.pageCovered,"black page mask survived last-frame/slide cover");
-  w.interactivePageFallback=true;check(w.canCaptureChannelFrame(),"login fallback bypassed list snapshot");
+  w.interactivePageFallback=true;
   check(!w.canAnimateChannelSwipe(),"unplayed login page swallowed webpage gestures");
   w.interactivePageFallback=false;check(w.canAnimateChannelSwipe(),"late playback cannot slide");
   w.minimalBrowserMode=false;w.pageCovered=true;w.revealForChannelTransition();
-  check(w.pageCovered&&!w.canCaptureChannelFrame(),"normal browser mode changed");
+  check(w.pageCovered&&!w.canAnimateChannelSwipe(),"normal browser mode changed");
   TransitionRoutingCheck a=new TransitionRoutingCheck();
   a.webSourceView.pageCovered=false;
   check(a.animateWebChannelSwipe(0,-1,()->{})&&a.webSourceView.animations==1,"webpage skipped its own slide");
   a.playingDiscoveredWebStream=true;a.liteWebPlayback=new Lite();
   check(!a.isMinimalWebPlayback(),"native sniffed playback used webpage gesture policy");
   check(!a.animateWebChannelSwipe(0,-1,()->{})&&a.webSourceView.animations==1,"native sniffed playback animated retained webpage");
-  a.webSourceView.visible=false;check(!a.webSourceView.canCaptureChannelFrame(),"hidden retained webpage captured instead of native Surface");
-  System.out.println("PASS "+checks+" transition routing checks: covered DOM vs frame, login snapshot, late playback, normal mode and native takeover");
+  a.webSourceView.visible=false;check(!a.webSourceView.canAnimateChannelSwipe(),"hidden retained webpage intercepted a swipe");
+  System.out.println("PASS "+checks+" transition routing checks: covered DOM vs frame, login, late playback, normal mode and native takeover");
  }
 }'''
 java = java.replace('WEB_METHODS', '\n'.join(method('WebSourceView.java', signature) for signature in [
-    '    boolean canCaptureChannelFrame(', '    boolean canAnimateChannelSwipe(',
+    '    boolean canAnimateChannelSwipe(',
     '    boolean isChannelPresentationReady(', '    void revealForChannelTransition(']))
 java = java.replace('MAIN_METHODS', '\n'.join(method('MainActivity.java', signature) for signature in [
-    '    private boolean isMinimalWebPlayback(', '    private boolean animateWebChannelSwipe(']))
+    '    private boolean isMinimalWebPlayback(', '    private boolean animateWebChannelSwipe(',
+    '    private boolean ownsChannelPresentation(']))
 jdk = Path(os.environ.get('JAVA_HOME','C:/Users/Administrator/.jdks/jbr-17.0.14'))/'bin'
 with tempfile.TemporaryDirectory() as folder:
     path = Path(folder)/'TransitionRoutingCheck.java'

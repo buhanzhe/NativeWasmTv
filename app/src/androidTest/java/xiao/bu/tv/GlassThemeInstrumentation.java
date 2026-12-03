@@ -28,10 +28,10 @@ public final class GlassThemeInstrumentation extends Instrumentation {
  runOnMainSync(()->{try{
  Method show=MainActivity.class.getDeclaredMethod("showChannelMenu",int.class);show.setAccessible(true);show.invoke(activity,emptyGroup);
  Method refresh=MainActivity.class.getDeclaredMethod("showEpgForBrowsingChannel",int.class);refresh.setAccessible(true);refresh.invoke(activity,0);
- View toggle=(View)field("epgToggle");if(toggle.isEnabled())throw new AssertionError("Empty guide entry enabled");toggle.performClick();
- if((Boolean)field("epgExpanded")||((View)field("epgColumn")).getVisibility()!=View.GONE)throw new AssertionError("Empty guide opened");
+ View toggle=(View)field("epgToggle");if(!toggle.isEnabled())throw new AssertionError("Empty guide entry disabled");toggle.performClick();
+ if(!(Boolean)field("epgExpanded")||((View)field("epgColumn")).getVisibility()!=View.VISIBLE)throw new AssertionError("Empty guide placeholder did not open");
  show.invoke(activity,original);
  }catch(Exception e){throw new RuntimeException(e);}});
- result.putString("stream","PASS ui6 selection, equal row pitches, focus, screenshot and empty guide cannot open");finish(-1,result);
+ result.putString("stream","PASS ui6 selection, equal row pitches, focus, screenshot and empty guide placeholder");finish(-1,result);
  }catch(Throwable e){result.putString("stream",android.util.Log.getStackTraceString(e));finish(0,result);}}
 }

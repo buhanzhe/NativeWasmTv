@@ -6,7 +6,6 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
-import xiao.bu.tv.AppLog;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,6 +22,9 @@ final class ChannelCatalogStore extends SQLiteOpenHelper {
     private static final String TAG = "ChannelCatalogStore";
     private static final String DATABASE_NAME = "channel-catalog.db";
     private static final int DATABASE_VERSION = 6;
+    // Parsed catalogs written before hash routes were preserved must be rebuilt
+    // from the source files. The SQLite schema is unchanged.
+    private static final String CATALOG_FORMAT = "2";
 
     private static final String CREATE_GROUPS = "CREATE TABLE catalog_groups ("
             + "_id INTEGER PRIMARY KEY, position INTEGER NOT NULL, "
@@ -161,7 +163,7 @@ final class ChannelCatalogStore extends SQLiteOpenHelper {
     }
 
     boolean hasFingerprint(String fingerprint) {
-        return fingerprint != null && fingerprint.length() > 0
+        return fingerprint != null && fingerprint.length() > 0 && hasCatalog()
                 && fingerprint.equals(metadataValue("fingerprint"));
     }
 
@@ -251,7 +253,8 @@ final class ChannelCatalogStore extends SQLiteOpenHelper {
                     groupId++;
                 }
             }
-            database.execSQL("INSERT INTO catalog_meta(name,value) VALUES('complete','1')");
+            database.execSQL("INSERT INTO catalog_meta(name,value) VALUES('complete',?)",
+                    new Object[]{CATALOG_FORMAT});
             database.execSQL("INSERT INTO catalog_meta(name,value) VALUES(?,?)",
                     new Object[]{ChannelNameWidth.META, Float.toString(nameWidth)});
             if (fingerprint != null && fingerprint.length() > 0) {
@@ -288,7 +291,7 @@ final class ChannelCatalogStore extends SQLiteOpenHelper {
         try {
             cursor = database.rawQuery(
                     "SELECT value FROM catalog_meta WHERE name='complete'", null);
-            return cursor.moveToFirst() && "1".equals(cursor.getString(0));
+            return cursor.moveToFirst() && CATALOG_FORMAT.equals(cursor.getString(0));
         } catch (SQLiteException ignored) {
             return false;
         } finally {

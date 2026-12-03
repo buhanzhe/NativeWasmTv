@@ -19,9 +19,10 @@ public final class QrCodeView extends View {
         setBackgroundColor(Color.WHITE);
     }
 
-    void setText(String text) {
-        modules = text == null ? null : QrV3.encode(text);
+    boolean setText(String text) {
+        modules = text == null ? null : ManagementQr.encode(text);
         invalidate();
+        return modules != null;
     }
 
     @Override
@@ -48,11 +49,7 @@ public final class QrCodeView extends View {
         }
     }
 
-    private static final class QrV3 {
-        private static final int SIZE = 29;
-        private static final int DATA_CODEWORDS = 55;
-        private static final int ECC_CODEWORDS = 15;
-
+    private static final class ManagementQr {
         static boolean[][] encode(String text) {
             byte[] input;
             try {
@@ -60,34 +57,35 @@ public final class QrCodeView extends View {
             } catch (UnsupportedEncodingException impossible) {
                 input = text.getBytes();
             }
-            if (input.length > 53) {
-                throw new IllegalArgumentException("QR text is too long");
-            }
-            byte[] data = makeData(input);
-            byte[] ecc = remainder(data, divisor(ECC_CODEWORDS));
+            // Versions 3-L and 4-L use one Reed–Solomon block each.
+            // Version 4-L fits a fully expanded IPv6 management URL.
+            if (input.length > 78) return null;
+            boolean larger = input.length > 53;
+            int size = larger ? 33 : 29;
+            byte[] data = makeData(input, larger ? 80 : 55);
+            byte[] ecc = remainder(data, divisor(larger ? 20 : 15));
             byte[] codewords = new byte[data.length + ecc.length];
             System.arraycopy(data, 0, codewords, 0, data.length);
             System.arraycopy(ecc, 0, codewords, data.length, ecc.length);
-            boolean[][] result = new boolean[SIZE][SIZE];
-            boolean[][] function = new boolean[SIZE][SIZE];
+            boolean[][] result = new boolean[size][size];
+            boolean[][] function = new boolean[size][size];
             drawFunctions(result, function);
             drawCodewords(result, function, codewords);
-            drawFormat(result, function);
             return result;
         }
 
-        private static byte[] makeData(byte[] input) {
-            byte[] result = new byte[DATA_CODEWORDS];
+        private static byte[] makeData(byte[] input, int dataCodewords) {
+            byte[] result = new byte[dataCodewords];
             int bit = 0;
             bit = append(result, bit, 0x4, 4);
             bit = append(result, bit, input.length, 8);
             for (byte value : input) {
                 bit = append(result, bit, value & 0xff, 8);
             }
-            bit = Math.min(bit + 4, DATA_CODEWORDS * 8);
+            bit = Math.min(bit + 4, dataCodewords * 8);
             bit = (bit + 7) / 8 * 8;
             int pad = 0;
-            while (bit < DATA_CODEWORDS * 8) {
+            while (bit < dataCodewords * 8) {
                 bit = append(result, bit, pad++ % 2 == 0 ? 0xec : 0x11, 8);
             }
             return result;
@@ -101,25 +99,16 @@ public final class QrCodeView extends View {
         }
 
         private static void drawFunctions(boolean[][] qr, boolean[][] function) {
-            for (int i = 0; i < SIZE; i++) {
+            int size = qr.length;
+            for (int i = 0; i < size; i++) {
                 set(qr, function, 6, i, i % 2 == 0);
                 set(qr, function, i, 6, i % 2 == 0);
             }
             finder(qr, function, 3, 3);
-            finder(qr, function, SIZE - 4, 3);
-            finder(qr, function, 3, SIZE - 4);
-            alignment(qr, function, 22, 22);
-            for (int i = 0; i < 8; i++) {
-                set(qr, function, 8, i == 6 ? 7 : i, false);
-                set(qr, function, SIZE - 1 - i, 8, false);
-            }
-            for (int i = 8; i < 15; i++) {
-                set(qr, function, 14 - i, 8, false);
-                set(qr, function, 8, SIZE - 15 + i, false);
-            }
-            set(qr, function, 7, 8, false);
-            set(qr, function, 8, 8, false);
-            set(qr, function, 8, SIZE - 8, true);
+            finder(qr, function, size - 4, 3);
+            finder(qr, function, 3, size - 4);
+            alignment(qr, function, size - 7, size - 7);
+            drawFormat(qr, function);
         }
 
         private static void finder(boolean[][] qr, boolean[][] function, int cx, int cy) {
@@ -127,7 +116,7 @@ public final class QrCodeView extends View {
                 for (int dx = -4; dx <= 4; dx++) {
                     int x = cx + dx;
                     int y = cy + dy;
-                    if (x >= 0 && y >= 0 && x < SIZE && y < SIZE) {
+                    if (x >= 0 && y >= 0 && x < qr.length && y < qr.length) {
                         int distance = Math.max(Math.abs(dx), Math.abs(dy));
                         set(qr, function, x, y, distance != 2 && distance != 4);
                     }
@@ -146,12 +135,13 @@ public final class QrCodeView extends View {
 
         private static void drawCodewords(boolean[][] qr, boolean[][] function, byte[] data) {
             int bit = 0;
-            for (int right = SIZE - 1; right >= 1; right -= 2) {
+            int size = qr.length;
+            for (int right = size - 1; right >= 1; right -= 2) {
                 if (right == 6) {
                     right--;
                 }
-                for (int vertical = 0; vertical < SIZE; vertical++) {
-                    int y = ((right + 1) & 2) == 0 ? SIZE - 1 - vertical : vertical;
+                for (int vertical = 0; vertical < size; vertical++) {
+                    int y = ((right + 1) & 2) == 0 ? size - 1 - vertical : vertical;
                     for (int offset = 0; offset < 2; offset++) {
                         int x = right - offset;
                         if (function[y][x]) {
@@ -174,14 +164,15 @@ public final class QrCodeView extends View {
                 remainder = (remainder << 1) ^ ((remainder >>> 9) * 0x537);
             }
             int bits = ((data << 10) | remainder) ^ 0x5412;
-            for (int i = 0; i <= 5; i++) qr[i][8] = bit(bits, i);
-            qr[7][8] = bit(bits, 6);
-            qr[8][8] = bit(bits, 7);
-            qr[8][7] = bit(bits, 8);
-            for (int i = 9; i < 15; i++) qr[8][14 - i] = bit(bits, i);
-            for (int i = 0; i < 8; i++) qr[8][SIZE - 1 - i] = bit(bits, i);
-            for (int i = 8; i < 15; i++) qr[SIZE - 15 + i][8] = bit(bits, i);
-            qr[SIZE - 8][8] = true;
+            int size = qr.length;
+            for (int i = 0; i <= 5; i++) set(qr, function, 8, i, bit(bits, i));
+            set(qr, function, 8, 7, bit(bits, 6));
+            set(qr, function, 8, 8, bit(bits, 7));
+            set(qr, function, 7, 8, bit(bits, 8));
+            for (int i = 9; i < 15; i++) set(qr, function, 14 - i, 8, bit(bits, i));
+            for (int i = 0; i < 8; i++) set(qr, function, size - 1 - i, 8, bit(bits, i));
+            for (int i = 8; i < 15; i++) set(qr, function, 8, size - 15 + i, bit(bits, i));
+            set(qr, function, 8, size - 8, true);
         }
 
         private static boolean bit(int value, int index) {

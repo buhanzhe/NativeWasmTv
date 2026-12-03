@@ -25,6 +25,10 @@ public final class SurfaceRetirementInstrumentation extends Instrumentation {
     interface Work { void run() throws Exception; }
     interface Condition { boolean get() throws Exception; }
     public void onCreate(Bundle value) { super.onCreate(value); args=value; start(); }
+    @Override public void callActivityOnCreate(Activity value, Bundle state) {
+        super.callActivityOnCreate(value, state);
+        if (value instanceof MainActivity) activity = (MainActivity)value;
+    }
     public void callActivityOnResume(Activity value) {
         super.callActivityOnResume(value);
         if (value instanceof MainActivity) activity=(MainActivity)value;
@@ -107,10 +111,113 @@ public final class SurfaceRetirementInstrumentation extends Instrumentation {
             main(()->{set("webViewMinimalMode",minimal);set("webViewAutoPlaySniffed",sniff);web.applyMinimalMode(minimal);web.applyPageCover(covered);});
         }
     }
+    private void huyaAdFixture(String url) throws Exception {
+        android.content.SharedPreferences prefs=getTargetContext().getSharedPreferences(MainActivity.PREFERENCES,0);
+        String scripts=prefs.getString("web_view_user_scripts_v2","");boolean enabled=prefs.getBoolean("web_view_user_script_enabled",false);
+        boolean hadScripts=prefs.contains("web_view_user_scripts_v2"),hadEnabled=prefs.contains("web_view_user_script_enabled");
+        final java.util.concurrent.atomic.AtomicReference<String> answer=new java.util.concurrent.atomic.AtomicReference<>();
+        final LiteEngine[] engine={null};
+        try {
+            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+            try(java.io.InputStream in=getTargetContext().getAssets().open("userscripts/ntv-huya-clean.user.js")){byte[] block=new byte[4096];int n;while((n=in.read(block))!=-1)bytes.write(block,0,n);}
+            prefs.edit().putBoolean("web_view_user_script_enabled",true).putString("web_view_user_scripts_v2",new JSONArray().put(new JSONObject().put("enabled",true).put("source",bytes.toString("UTF-8"))).toString()).commit();
+            main(()->{
+                okhttp3.Dns dns=host->java.util.Collections.singletonList(java.net.InetAddress.getByName(args.getString("fixtureAddress","10.0.2.2")));
+                engine[0]=new LiteEngine(getTargetContext(),new LiteEngine.Listener(){
+                    public void frame(JSONObject packet){}public void navigate(String page){}public void media(String media,java.util.Map<String,String> headers){}
+                    public void message(String message){int at=message.indexOf("AD_CLEAN_RESULT:");if(at>=0)answer.set(message.substring(at+16));}
+                },dns);
+                engine[0].viewport(640,360,0);engine[0].load(url);
+            });
+            until(()->engine[0].startupState().documentReadyAt>0,20000,"Huya fixture DOM not ready");
+            main(()->engine[0].evaluate("(function(){var g=document.getElementById('player-gift-wrap'),p=document.getElementById('player-ext-wrap'),v=document.getElementById('original-video');__host(JSON.stringify({op:'log',value:'AD_CLEAN_RESULT:'+JSON.stringify({style:!!document.getElementById('__ntv_huya_clean'),gift:getComputedStyle(g).display,promotion:getComputedStyle(p).display,video:!!v,source:v.getAttribute('src')})}));})();"));
+            until(()->answer.get()!=null,10000,"Huya fixture result missing");
+            JSONObject data=new JSONObject(answer.get());check(data.getBoolean("style")&&"none".equals(data.getString("gift"))&&"none".equals(data.getString("promotion"))&&data.getBoolean("video")&&"/original.mp4".equals(data.getString("source")),"Huya native style isolation failed: "+data);
+            rows.put(data.put("mode","huya-light-cosmetic"));
+        } finally {
+            if(engine[0]!=null)main(()->engine[0].close());
+            android.content.SharedPreferences.Editor edit=prefs.edit();if(hadScripts)edit.putString("web_view_user_scripts_v2",scripts);else edit.remove("web_view_user_scripts_v2");if(hadEnabled)edit.putBoolean("web_view_user_script_enabled",enabled);else edit.remove("web_view_user_script_enabled");edit.commit();
+        }
+    }
+
+    private void liveCctvSourceFrame() throws Exception {
+        Channel target=new Channel("1","CCTV1 source isolation",null,new String[]{
+            "webview://https://www.yangshipin.cn/tv/home?pid=600001859",
+            "webview://https://tv.cctv.com/live/cctv1/"},null,null,null,null);
+        main(()->{set("startupMaintenanceDestroyed",true);set("autoSwitchSource",false);
+            ChannelCatalog.GROUPS=new ChannelCatalog.Group[]{new ChannelCatalog.Group("Live frame isolation",ChannelCatalog.SOURCE_CUSTOM,new Channel[]{target})};
+            set("currentGroupIndex",0);set("currentSourceIndex",0);call("startChannel",new Class[]{int.class},0);
+        });
+        until(()->get("activePlayerChannel")==target&&(Boolean)get("videoRenderingStarted"),90000,"Live YSP CCTV1 not ready");
+        for(int i=0;i<10;i++){SystemClock.sleep(1000);check(((tv.danmaku.ijk.media.player.IMediaPlayer)get("player")).isPlaying(),"YSP CCTV1 stopped");}
+        color(-1,"cctv1-ysp-before");int previous=(Integer)get("playRequestId");
+        main(()->call("animateSourceSwitch",new Class[]{int.class,float.class},1,-1f));
+        SystemClock.sleep(350);
+        JSONObject row=new JSONObject().put("mode","CCTV1-YSP-to-CCTV").put("yspStableSeconds",10);
+        if((Integer)get("playRequestId")==previous||!(Boolean)get("videoRenderingStarted")){
+            check(((DirectVideoView)get("videoView")).isFrameCovered(),"Live source switch exposed old output");
+            Bitmap image=getUiAutomation().takeScreenshot();try{
+                int pixel=image.getPixel(image.getWidth()*3/5,image.getHeight()/3);
+                check(((pixel>>16)&255)<12&&((pixel>>8)&255)<12&&(pixel&255)<12,"Old CCTV1 picture visible while target loads");
+                try(FileOutputStream f=new FileOutputStream(new File(out,"cctv1-switch-loading.png"))){image.compress(Bitmap.CompressFormat.PNG,100,f);}
+            }finally{image.recycle();}
+            row.put("loadingOldFrameHidden",true);
+        }else row.put("incomingFrameAlreadyRendered",true);
+        until(()->(Integer)get("playRequestId")>previous&&(Integer)get("currentSourceIndex")==1&&(Boolean)get("videoRenderingStarted"),90000,"Live CCTV source not ready");
+        Object expected=get("player");
+        for(int i=0;i<10;i++){SystemClock.sleep(1000);check(get("player")==expected&&((tv.danmaku.ijk.media.player.IMediaPlayer)expected).isPlaying(),"CCTV source stopped/restarted");}
+        color(-1,"cctv1-cctv-after");rows.put(row.put("cctvStableSeconds",10));
+    }
+
+    private void sourceFrameIsolation(String base) throws Exception {
+        String oldEngine=(String)get("defaultWebSourceEngine");
+        boolean oldSniff=(Boolean)get("webViewAutoPlaySniffed");
+        boolean oldAuto=(Boolean)get("webViewAutoPlay");
+        try {
+            main(()->{set("defaultWebSourceEngine","lite");set("webViewAutoPlaySniffed",true);set("webViewAutoPlay",true);});
+            for(String mode:new String[]{"native-source","horizontal-source","webview-source","webview-channel"}) {
+                boolean web=mode.startsWith("webview");
+                String nonce="?frame="+SystemClock.elapsedRealtime();
+                String red=(web?"webview://"+base+"/page/red":base+"/red/live.m3u8")+nonce;
+                String blue=(web?"webview://"+base+"/page/blue":base+"/blue/live.m3u8")+nonce;
+                Channel first=new Channel("1","Frame Red",null,new String[]{red,blue},null,null,null,null);
+                Channel second=new Channel("2","Frame Blue",null,new String[]{blue},null,null,null,null);
+                main(()->{set("startupMaintenanceDestroyed",true);set("autoSwitchSource",false);
+                    ChannelCatalog.GROUPS=new ChannelCatalog.Group[]{new ChannelCatalog.Group("Frame isolation",ChannelCatalog.SOURCE_CUSTOM,new Channel[]{first,second})};
+                    set("currentGroupIndex",0);set("currentSourceIndex",0);call("startChannel",new Class[]{int.class},0);
+                });
+                until(()->get("activePlayerChannel")==first&&(Boolean)get("videoRenderingStarted"),25000,"Initial fixture not ready: "+mode);
+                ready(0);SystemClock.sleep(600);check(color(0,mode+"-before"),"Initial source is not red: "+mode);
+                final int outgoingRequest=(Integer)get("playRequestId");
+                main(()->{
+                    if(mode.equals("horizontal-source"))call("animateSourceSwitch",new Class[]{int.class,float.class},1,-1f);
+                    else if(mode.equals("webview-channel")){set("browsingGroupIndex",0);call("switchBrowsingChannel",new Class[]{int.class},1);}
+                    else call("switchCustomSource",new Class[]{int.class,boolean.class,String.class},1,false,"");
+                });
+                // Allow the committed 180/200ms outgoing slide to finish.
+                // The incoming/loading phase must never show its old pixels.
+                SystemClock.sleep(300);
+                boolean oldVisible=color(0,mode+"-loading");
+                rows.put(new JSONObject().put("mode",mode).put("previousRedVisibleDuringLoading",oldVisible)
+                        .put("covered",((DirectVideoView)get("videoView")).isFrameCovered()));
+                check(!oldVisible,"Previous source frame visible during "+mode);
+                until(()->(Integer)get("playRequestId")>outgoingRequest&&(Boolean)get("videoRenderingStarted")&&!(Boolean)get("channelSwitchAnimating"),25000,"Incoming video missing: "+mode);
+                SystemClock.sleep(600);check(color(1,mode+"-after"),"Incoming source is not blue: "+mode);
+                rows.getJSONObject(rows.length()-1).put("incomingBlue",true);
+            }
+        } finally {main(()->{set("defaultWebSourceEngine",oldEngine);set("webViewAutoPlaySniffed",oldSniff);set("webViewAutoPlay",oldAuto);});}
+    }
+
     public void onStart() {
         Bundle result=new Bundle(); int code=1,g=0,c=0,s=0;boolean saved=false;
         ChannelCatalog.Group[] groups=ChannelCatalog.GROUPS;
         String left="brightness",right="channel";boolean automatic=false,maintenance=false,showDebug=false;
+        if(args.containsKey("adFixture")){
+            try {out=new File(getTargetContext().getExternalFilesDir(null),args.getString("out","huya-ad-fixture"));out.mkdirs();huyaAdFixture(args.getString("adFixture"));result.putString("stream",rows.toString());code=-1;}
+            catch(Throwable error){result.putString("stream",android.util.Log.getStackTraceString(error));}
+            if(out!=null)try(FileOutputStream f=new FileOutputStream(new File(out,"results.json"))){f.write(rows.toString(2).getBytes("UTF-8"));}catch(Exception ignored){}
+            finish(code,result);return;
+        }
         try {
             getTargetContext().startActivity(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             until(()->activity!=null,60000,"No Activity");SystemClock.sleep(900);
@@ -119,7 +226,7 @@ public final class SurfaceRetirementInstrumentation extends Instrumentation {
             groups=ChannelCatalog.GROUPS;left=(String)get("leftVerticalGesture");right=(String)get("rightVerticalGesture");automatic=(Boolean)get("autoSwitchSource");saved=true;
             maintenance=(Boolean)get("startupMaintenanceDestroyed");
             showDebug=(Boolean)get("showDebugInfo");
-            if(Boolean.parseBoolean(args.getString("webSwipe","false"))){webSwipe(args.getString("base"));result.putString("stream","Web swipe trace saved\n");code=-1;} else {
+            if(Boolean.parseBoolean(args.getString("liveCctv","false"))){liveCctvSourceFrame();result.putString("stream","PASS CCTV1 Yangshipin to CCTV source isolation and ten seconds on both sources\n");code=-1;} else if(Boolean.parseBoolean(args.getString("sourceFrameIsolation","false"))){sourceFrameIsolation(args.getString("base"));result.putString("stream","PASS native source, horizontal source, webview source and webview channel frame isolation\n");code=-1;} else if(Boolean.parseBoolean(args.getString("webSwipe","false"))){webSwipe(args.getString("base"));result.putString("stream","Web swipe trace saved\n");code=-1;} else {
             String base=args.getString("base"),m3u="#EXTM3U\n#EXTINF:-1 group-title=\"Surface test\",Red\n"+base+"/red/live.m3u8\n#EXTINF:-1 group-title=\"Surface test\",Blue\n"+base+"/blue/live.m3u8\n";
             Method parse=PlaylistManager.class.getDeclaredMethod("parse",byte[].class,String.class);parse.setAccessible(true);
             ChannelCatalog.Group[] fixture=(ChannelCatalog.Group[])parse.invoke(null,m3u.getBytes("UTF-8"),base+"/list.m3u");
@@ -135,16 +242,16 @@ public final class SurfaceRetirementInstrumentation extends Instrumentation {
                 DirectVideoView listSurface=(DirectVideoView)get("videoView");
                 main(()->{call("openChannelList",new Class[]{});set("browsingGroupIndex",0);call("switchBrowsingChannel",new Class[]{int.class},0);
                     if(debugOwnership())check(((android.widget.TextView)get("debugInfoOverlay")).getText().length()==0&&get("latestPlaybackDebugStats")==null,"Old HUD survives menu close");
-                    check(get("videoView")==listSurface&&!listSurface.isFrameCovered()&&listSurface.isSurfaceReady(),"List switch cleared the retained frame");
+                    check(get("videoView")==listSurface&&listSurface.isFrameCovered()&&listSurface.isSurfaceReady(),"List selection exposed the outgoing frame");
                 });
                 // Sample while the target is opening as well as after first frame.
                 for(int n=0;n<3;n++){SystemClock.sleep(60);
-                    check(color(-1,null),"List handoff showed a black frame");
+                    if(!(Boolean)get("videoRenderingStarted"))check(!color(1,null),"List handoff exposed previous blue pixels");
                     if(debugOwnership())check(!((android.widget.TextView)get("debugInfoOverlay")).getText().toString().contains("960x540"),"Old HUD restored during prepare");
                 }
                 ready(0);debug(0);check(color(0,i<3?"list-red-"+i:null),"Wrong picture after list switch");
                 check(get("videoView")==listSurface,"List switch replaced the existing SurfaceView");
-                rows.put(new JSONObject().put("cycle",i+1).put("retiredDetached",true).put("oldSurfaceInvalid",true).put("correctPictures",true).put("currentChannelHud",debugOwnership()).put("listFramePreserved",true));
+                rows.put(new JSONObject().put("cycle",i+1).put("retiredDetached",true).put("oldSurfaceInvalid",true).put("correctPictures",true).put("currentChannelHud",debugOwnership()).put("listOldFrameHidden",true));
             }
             DirectVideoView active=(DirectVideoView)get("videoView");swipe(true);SystemClock.sleep(300);
             check(get("videoView")==active&&active.isSurfaceReady()&&active.getParent()!=null&&color(0,"cancel-keeps-red"),"Cancelled swipe discarded active output");

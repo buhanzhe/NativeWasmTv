@@ -4421,8 +4421,12 @@ final class HlsProxyServer implements Closeable {
     // Closing the accepted socket wakes that reader even when upstream is stalled.
     void disconnectPlayerRequests() {
         synchronized(clientSockets) {
-            for(Socket socket:clientSockets)if(socket.getInetAddress().isLoopbackAddress())
-                try{socket.close();}catch(IOException ignored){}
+            for (Socket socket : clientSockets) {
+                InetAddress remote = socket.getInetAddress();
+                if (remote != null && remote.isLoopbackAddress()) {
+                    try { socket.close(); } catch (IOException ignored) { }
+                }
+            }
         }
     }
 

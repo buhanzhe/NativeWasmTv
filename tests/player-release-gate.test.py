@@ -5,15 +5,23 @@ root=Path(__file__).resolve().parents[1]
 s=(root/'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text(encoding='utf-8')
 a=s.index('    private void prepareIjkPlayerAfterRelease(');b=s.index('    private boolean isDirectThirdPartyRecordingSource',a)
 methods=s[a:b]
-java=r'''import java.util.*;import java.util.concurrent.*;
+java=r'''import java.io.IOException;import java.util.*;import java.util.concurrent.*;
 class ReleaseGateCheck {
  static class SystemClock {static long now;static long elapsedRealtime(){return now;}}
- static class Log {static void w(String t,String m){}static void w(String t,String m,Throwable e){}}
+ static class AppLog {static void w(String t,String m){}static void w(String t,String m,Throwable e){}}
  static class PlaybackErrorReporting {static int calls;static void caught(int request,String component,String kind,Throwable error){calls++;}}
- static class AndroidMediaPlayer extends IjkMediaPlayer {int binds;void setDisplay(SurfaceHolder h){binds++;}void setSurface(Object o){binds++;}}
+ static class AndroidMediaPlayer extends IjkMediaPlayer {
+  int binds;boolean nativeIoFailure;
+  void setDisplay(SurfaceHolder h){binds++;}void setSurface(Object o){binds++;}
+  @Override public void prepareAsync(){
+   if(nativeIoFailure) ReleaseGateCheck.<RuntimeException>nativeThrow(new IOException("Prepare Async failed."));
+   super.prepareAsync();
+  }
+ }
+ @SuppressWarnings("unchecked") static <E extends Throwable> void nativeThrow(Throwable error) throws E {throw (E)error;}
  static class SurfaceHolder {}
  static class VideoView {SurfaceHolder getVideoSurfaceHolder(){return null;}Object getVideoSurface(){return null;}}
- VideoView videoView=new VideoView();String lastSystemPlaybackError="";void releasePlayer(boolean keep){}void hideLoading(){}void showChannelBar(String n,String s){}static class Channel {String name="";}Channel currentChannel(){return new Channel();}
+ VideoView videoView=new VideoView();String lastSystemPlaybackError="";void releasePlayer(boolean keep){player=null;}void hideLoading(){}void showChannelBar(String n,String s){}static class Channel {String name="";}Channel currentChannel(){return new Channel();}
  static class IjkMediaPlayer {int prepares;boolean fail;public void prepareAsync(){prepares++;if(fail)throw new IllegalStateException("prepare failed");}}
  static class Ui {Map<Runnable,Long> timers=new LinkedHashMap<>();void postDelayed(Runnable r,long d){timers.put(r,SystemClock.now+d);}void removeCallbacks(Runnable r){timers.remove(r);}void advance(long delta){SystemClock.now+=delta;for(Runnable r:new ArrayList<>(timers.keySet()))if(timers.get(r)<=SystemClock.now){timers.remove(r);r.run();}}}
  static String TAG="test";Ui channelBar=new Ui();IjkMediaPlayer player;int playRequestId=1;boolean finishing;
@@ -42,7 +50,10 @@ class ReleaseGateCheck {
   check(PlaybackErrorReporting.calls==0);
   a=new ReleaseGateCheck();a.player=new IjkMediaPlayer();a.player.fail=true;a.playerReleaseComplete.countDown();a.prepareIjkPlayerAfterRelease(a.player,1);check(PlaybackErrorReporting.calls==1&&a.recoveries==1);
   a=new ReleaseGateCheck();system=new AndroidMediaPlayer();system.fail=true;a.player=system;a.playerReleaseComplete.countDown();a.prepareSystemPlayerAfterRelease(system,1);check(PlaybackErrorReporting.calls==2&&!a.lastSystemPlaybackError.isEmpty());
-  System.out.println("PASS release completion, immediate prepare, stale release/request, teardown, timeout and duplicate completion");
+  a=new ReleaseGateCheck();system=new AndroidMediaPlayer();system.nativeIoFailure=true;a.player=system;
+  a.playerReleaseComplete.countDown();a.prepareSystemPlayerAfterRelease(system,1);
+  check(PlaybackErrorReporting.calls==3&&a.player==null&&!a.lastSystemPlaybackError.isEmpty());
+  System.out.println("PASS release/prepare races and checked IOException from native MediaPlayer");
  }
 }'''.replace('METHODS',methods)
 with tempfile.TemporaryDirectory() as tmp:
