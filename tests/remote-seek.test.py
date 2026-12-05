@@ -27,6 +27,13 @@ public final class RemoteSeekCheck {
   s.begin(1,10000,0,14000);check(!s.active(),"Live playback accepted a seek");
   s.begin(1,10000,120000,15000);s.preview(17000);s.begin(-1,30000,120000,17000);
   check(s.finish(17100,30000,false)==25000,"Direction change retained an old preview");
+  s.begin(1,600000,1800000,20000);
+  check(s.matches(1,20000)&&!s.matches(1,19999)&&!s.matches(-1,20000),"Release must match the active press");
+  check(s.preview(20500)==605000&&s.preview(21500)==620000,"First hold tier should move 15 seconds per second");
+  check(s.preview(23000)-s.preview(22000)==35000,"Second hold tier should accelerate to 35 seconds per second");
+  check(s.preview(25500)-s.preview(24500)==60000,"Sustained hold should move one minute per second");
+  s.begin(-1,600000,1800000,30000);
+  check(s.finish(35500,600000,false)==425000,"Fast rewind must use the same acceleration");
   System.out.println("PASS remote seek: exact 5s taps, time-based hold, repeat deduplication, one commit, cancellation, bounds and reset");
  }
 }'''

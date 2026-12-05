@@ -70,11 +70,13 @@ final class VideoControlsOverlay extends FrameLayout {
     private int gestureAxis;
     private boolean moved, dragging;
     private boolean remoteNavigation, skipConfirmUp;
-    private final RemoteSeekState remoteSeek = new RemoteSeekState(ViewConfiguration.getLongPressTimeout());
+    private final long remoteHoldDelayMs = ViewConfiguration.getLongPressTimeout();
+    private final RemoteSeekState remoteSeek = new RemoteSeekState(remoteHoldDelayMs);
     private final Runnable remoteRepeat = new Runnable() {
         public void run() {
             if (!remoteSeek.active()) return;
-            previewRemoteSeek(); postDelayed(this, 120L);
+            previewRemoteSeek();
+            if (remoteSeek.active()) postDelayed(this, 100L);
         }
     };
     private final Runnable dismiss = new Runnable() { public void run() {
@@ -122,40 +124,40 @@ final class VideoControlsOverlay extends FrameLayout {
                     if(sampled!=glassImage){sampled=glassImage;texture=new android.graphics.BitmapShader(glassImage,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP);}
                     transform.setScale((float)VideoControlsOverlay.this.getWidth()/glassImage.getWidth(),(float)VideoControlsOverlay.this.getHeight()/glassImage.getHeight());
                     transform.postTranslate(-getLeft(),-getTop());texture.setLocalMatrix(transform);
-                    frost.setShader(texture);frost.setAlpha(190);canvas.drawRoundRect(bounds,dp(40),dp(40),frost);frost.setShader(null);
-                }else{frost.setColor(0xb010151b);canvas.drawRoundRect(bounds,dp(40),dp(40),frost);}
+                    frost.setShader(texture);frost.setAlpha(190);canvas.drawRoundRect(bounds,dp(28),dp(28),frost);frost.setShader(null);
+                }else{frost.setColor(0xb010151b);canvas.drawRoundRect(bounds,dp(28),dp(28),frost);}
                 if(glassTint!=null){glassTint.setBounds(0,0,getWidth(),getHeight());glassTint.setAlpha(255);glassTint.draw(canvas);}
-                canvas.drawRoundRect(bounds,dp(40),dp(40),edge);
+                canvas.drawRoundRect(bounds,dp(28),dp(28),edge);
             }
         };
         controlBar.setWillNotDraw(false);
         if(android.os.Build.VERSION.SDK_INT<18)controlBar.setLayerType(View.LAYER_TYPE_SOFTWARE,null);
         controlBar.setOrientation(LinearLayout.VERTICAL);
-        controlBar.setPadding(dp(34), dp(16), dp(34), dp(16));
+        controlBar.setPadding(dp(24), dp(10), dp(24), dp(10));
         controlBar.setClickable(true);
         GradientDrawable glass = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[]{0x20ffffff, 0x2511161c, 0x380c1015});
-        glass.setCornerRadius(dp(40));
+        glass.setCornerRadius(dp(28));
         glassTint=glass;
         LayoutParams barBounds = new LayoutParams(-1, -2, Gravity.BOTTOM);
-        barBounds.leftMargin=dp(28); barBounds.rightMargin=dp(28); barBounds.bottomMargin=dp(28);
+        barBounds.leftMargin=dp(24); barBounds.rightMargin=dp(24); barBounds.bottomMargin=dp(20);
         addView(controlBar,barBounds);
         LinearLayout metadata = new LinearLayout(owner);
         metadata.setOrientation(LinearLayout.HORIZONTAL); metadata.setGravity(Gravity.CENTER_VERTICAL);
-        title = label(playback.title(), 42);
+        title = label(playback.title(), 36);
         title.getPaint().setSubpixelText(true);
         title.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-        metadata.addView(title,new LinearLayout.LayoutParams(0,dp(66),1));
+        metadata.addView(title,new LinearLayout.LayoutParams(0,dp(50),1));
         returnLive=label("回到直播",13);returnLive.setContentDescription("回到直播");
-        metadata.addView(returnLive,new LinearLayout.LayoutParams(dp(100),dp(44)));
+        metadata.addView(returnLive,new LinearLayout.LayoutParams(dp(88),dp(36)));
         returnLive.setOnClickListener(v->{if(playback instanceof Playback)((Playback)playback).live();});
         returnLive.setVisibility(GONE); styleControl(returnLive);
         favorite = new Icon(owner, "favorite");
         favorite.setContentDescription("收藏");
         favorite.setVisibility(GONE);
         styleControl(favorite);
-        LinearLayout.LayoutParams favoriteBounds = new LinearLayout.LayoutParams(dp(46), dp(44));
-        favoriteBounds.rightMargin = dp(8);
+        LinearLayout.LayoutParams favoriteBounds = new LinearLayout.LayoutParams(dp(40), dp(36));
+        favoriteBounds.rightMargin = dp(4);
         metadata.addView(favorite, favoriteBounds);
         favorite.setOnClickListener(v -> {
             if (favorite.getVisibility() != VISIBLE) return;
@@ -164,17 +166,16 @@ final class VideoControlsOverlay extends FrameLayout {
             refreshFavorite();
             arm();
         });
-        quality=label("",18);quality.setPadding(dp(8),dp(2),dp(8),dp(2));
+        quality=label("",16);quality.setPadding(dp(6),dp(2),dp(6),dp(2));
         GradientDrawable badge=new GradientDrawable();badge.setColor(0x224c5a63);badge.setCornerRadius(dp(5));badge.setStroke(Math.max(1,dp(1)),0x99ffffff);
-        quality.setBackgroundDrawable(badge);metadata.addView(quality,new LinearLayout.LayoutParams(-2,dp(28)));
+        quality.setBackgroundDrawable(badge);metadata.addView(quality,new LinearLayout.LayoutParams(-2,dp(24)));
         controlBar.addView(metadata);
         LinearLayout timeline=new LinearLayout(owner);timeline.setGravity(Gravity.CENTER_VERTICAL);
-        time=label("",22);remaining=label("",22);
+        time=label("",19);remaining=label("",19);
         time.setTypeface(Typeface.MONOSPACE);remaining.setTypeface(Typeface.MONOSPACE);
-        timeline.addView(time,new LinearLayout.LayoutParams(dp(82),dp(42)));
+        timeline.addView(time,new LinearLayout.LayoutParams(dp(72),dp(34)));
         feedback = label("",14);
-        LayoutParams hint = new LayoutParams(dp(180),dp(32),Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
-        hint.bottomMargin=dp(260);addView(feedback,hint);
+        addView(feedback, new LayoutParams(dp(180),dp(26),Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM));
         seek = new SeekBar(owner) {
             private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
             private final RectF trackBounds = new RectF();
@@ -183,7 +184,7 @@ final class VideoControlsOverlay extends FrameLayout {
                 float left = getPaddingLeft(), right = getWidth() - getPaddingRight();
                 if (right <= left) return;
                 float center = getHeight() / 2f;
-                float halfTrack = dp(6) / 2f;
+                float halfTrack = dp(5) / 2f;
                 float position = left + (right - left) * getProgress() / getMax();
                 trackBounds.set(left, center - halfTrack, right, center + halfTrack);
                 trackPaint.setColor(0x66ffffff);
@@ -193,21 +194,21 @@ final class VideoControlsOverlay extends FrameLayout {
                     trackBounds.right = position;
                     canvas.drawRoundRect(trackBounds, halfTrack, halfTrack, trackPaint);
                 }
-                canvas.drawCircle(position, center, dp(7), trackPaint);
+                canvas.drawCircle(position, center, dp(6), trackPaint);
             }
         };
         seek.setMax(1000);
-        seek.setPadding(dp(9), 0, dp(9), 0);
+        seek.setPadding(dp(8), 0, dp(8), 0);
         if (android.os.Build.VERSION.SDK_INT >= 17) seek.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        timeline.addView(seek,new LinearLayout.LayoutParams(0,dp(42),1));
-        timeline.addView(remaining,new LinearLayout.LayoutParams(dp(96),dp(42)));
+        timeline.addView(seek,new LinearLayout.LayoutParams(0,dp(34),1));
+        timeline.addView(remaining,new LinearLayout.LayoutParams(dp(84),dp(34)));
         controlBar.addView(timeline);
         speedOptions = new LinearLayout(owner);
         speedOptions.setGravity(Gravity.RIGHT); speedOptions.setVisibility(GONE);
         for (final float rate : new float[] {0.5f, 1f, 1.25f, 1.5f, 2f, 3f}) {
             TextView choice = label(rate + "×", 15);
             styleControl(choice);
-            speedOptions.addView(choice, new LinearLayout.LayoutParams(dp(58), dp(44)));
+            speedOptions.addView(choice, new LinearLayout.LayoutParams(dp(54), dp(38)));
             choice.setOnClickListener(new OnClickListener() {
                 public void onClick(View v) {
                     playback.speed(rate); speedOptions.setVisibility(GONE); refresh(); arm();
@@ -216,30 +217,30 @@ final class VideoControlsOverlay extends FrameLayout {
         }
         controlBar.addView(speedOptions);
         LinearLayout transport = new LinearLayout(owner);transport.setGravity(Gravity.CENTER_VERTICAL);
-        transport.setPadding(0,dp(10),0,0);controlBar.addView(transport,new LinearLayout.LayoutParams(-1,dp(82)));
+        transport.setPadding(0,dp(4),0,0);controlBar.addView(transport,new LinearLayout.LayoutParams(-1,dp(56)));
         rewind = new Icon(owner,"rewind");rewind.setContentDescription("快退 5 秒");styleControl(rewind);
         toggle = new Icon(owner,"pause");toggle.setContentDescription("暂停");
         toggle.setFocusable(true);
         GradientDrawable pauseGlass=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xf0f5f7fa,0xd4dce2e8});
-        pauseGlass.setCornerRadius(dp(34));pauseGlass.setStroke(Math.max(1,dp(1)),0xffffffff);
+        pauseGlass.setCornerRadius(dp(26));pauseGlass.setStroke(Math.max(1,dp(1)),0xffffffff);
         toggle.setBackgroundDrawable(pauseGlass);
         forward = new Icon(owner,"forward");forward.setContentDescription("快进 5 秒");styleControl(forward);
-        transport.addView(rewind,new LinearLayout.LayoutParams(dp(72),dp(64)));
-        LinearLayout.LayoutParams playBounds=new LinearLayout.LayoutParams(dp(112),dp(64));playBounds.leftMargin=dp(22);playBounds.rightMargin=dp(22);
-        transport.addView(toggle,playBounds);transport.addView(forward,new LinearLayout.LayoutParams(dp(72),dp(64)));
+        transport.addView(rewind,new LinearLayout.LayoutParams(dp(60),dp(50)));
+        LinearLayout.LayoutParams playBounds=new LinearLayout.LayoutParams(dp(88),dp(50));playBounds.leftMargin=dp(12);playBounds.rightMargin=dp(12);
+        transport.addView(toggle,playBounds);transport.addView(forward,new LinearLayout.LayoutParams(dp(60),dp(50)));
         toggle.setOnClickListener(v->{playback.toggle();refresh();arm();});
         rewind.setOnClickListener(v->{step(-5000L);feedback.setText("快退 5 秒");});
         forward.setOnClickListener(v->{step(5000L);feedback.setText("快进 5 秒");});
         View divider=new View(owner);divider.setBackgroundColor(0x557d919e);
-        LinearLayout.LayoutParams dividerBounds=new LinearLayout.LayoutParams(Math.max(1,dp(1)),dp(40));dividerBounds.leftMargin=dp(24);dividerBounds.rightMargin=dp(24);
+        LinearLayout.LayoutParams dividerBounds=new LinearLayout.LayoutParams(Math.max(1,dp(1)),dp(32));dividerBounds.leftMargin=dp(14);dividerBounds.rightMargin=dp(14);
         transport.addView(divider,dividerBounds);
         LinearLayout options=new LinearLayout(owner);options.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable optionGlass=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x20ffffff,0x101c2228});
-        optionGlass.setCornerRadius(dp(34));optionGlass.setStroke(Math.max(1,dp(1)),0x38ffffff);options.setBackgroundDrawable(optionGlass);
-        transport.addView(options,new LinearLayout.LayoutParams(0,dp(64),1));
-        episodes=label("选集",24);optionIcon(episodes,0);episodes.setContentDescription("选集");styleControl(episodes);
+        optionGlass.setCornerRadius(dp(26));optionGlass.setStroke(Math.max(1,dp(1)),0x38ffffff);options.setBackgroundDrawable(optionGlass);
+        transport.addView(options,new LinearLayout.LayoutParams(0,dp(50),1));
+        episodes=label("选集",20);optionIcon(episodes,0);episodes.setContentDescription("选集");styleControl(episodes);
         options.addView(episodes,new LinearLayout.LayoutParams(0,-1,1));episodes.setOnClickListener(v->{hide();try{playback.episodes();}catch(LinkageError ignored){}});
-        routes = label("线路", 24);
+        routes = label("线路", 20);
         routes.setContentDescription("切换线路");
         optionIcon(routes, 3);
         styleControl(routes);
@@ -249,9 +250,9 @@ final class VideoControlsOverlay extends FrameLayout {
             hide();
             try { playback.routes(); } catch (LinkageError olderPlugin) { }
         });
-        tracks=label("音轨与字幕",24);optionIcon(tracks,1);tracks.setContentDescription("音轨与字幕");styleControl(tracks);
+        tracks=label("音轨与字幕",20);optionIcon(tracks,1);tracks.setContentDescription("音轨与字幕");styleControl(tracks);
         options.addView(tracks,new LinearLayout.LayoutParams(0,-1,1.6f));tracks.setOnClickListener(v->showTracks());
-        speed = label("倍速 1.0×",24);speed.setContentDescription("倍速");optionIcon(speed,2);speed.setGravity(Gravity.CENTER);styleControl(speed);
+        speed = label("倍速 1.0×",20);speed.setContentDescription("倍速");optionIcon(speed,2);speed.setGravity(Gravity.CENTER);styleControl(speed);
         options.addView(speed,new LinearLayout.LayoutParams(0,-1,1.2f));
         speed.setOnClickListener(v->{if(!speedSupported())return;
             speedOptions.setVisibility(speedOptions.getVisibility()==VISIBLE?GONE:VISIBLE);arm();});
@@ -303,7 +304,7 @@ final class VideoControlsOverlay extends FrameLayout {
             }
             public void setAlpha(int value){alpha=Math.max(0,Math.min(255,value));invalidateSelf();}public void setColorFilter(android.graphics.ColorFilter filter){paint.setColorFilter(filter);invalidateSelf();}public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
         };
-        icon.setBounds(0,0,dp(30),dp(30));label.setCompoundDrawables(icon,null,null,null);label.setCompoundDrawablePadding(dp(8));label.setPadding(dp(14),0,dp(14),0);
+        icon.setBounds(0,0,dp(24),dp(24));label.setCompoundDrawables(icon,null,null,null);label.setCompoundDrawablePadding(dp(6));label.setPadding(dp(8),0,dp(8),0);
     }
     private void styleControl(View view) {
         styleControl(view, 22);
@@ -318,6 +319,11 @@ final class VideoControlsOverlay extends FrameLayout {
         view.setBackgroundDrawable(states);view.setFocusable(true);
     }
     private int dp(int value) { android.util.DisplayMetrics m=getResources().getDisplayMetrics();return Math.round(value*Math.max(.5f,Math.max(m.widthPixels,m.heightPixels)/1280f)); }
+    @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        feedback.setTranslationY(controlBar.getTop() - feedback.getBottom() - dp(6));
+    }
+
     void show() {
         if (!visible()) captureGlassFrame();
         String playbackTitle = playback.title();
@@ -361,6 +367,7 @@ final class VideoControlsOverlay extends FrameLayout {
             return true;
         }
         if(confirm){
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) cancelRemoteSeek();
             if(!visible()||!remoteNavigation){if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0)showForRemote(key);return true;}
             if(event.getAction()==KeyEvent.ACTION_UP){
                 if(skipConfirmUp){skipConfirmUp=false;return true;}
@@ -370,46 +377,64 @@ final class VideoControlsOverlay extends FrameLayout {
             }
             return true;
         }
-        if(!remoteNavigation||!visible()||(key!=KeyEvent.KEYCODE_DPAD_LEFT&&key!=KeyEvent.KEYCODE_DPAD_RIGHT))return false;
-        if(event.getAction()==KeyEvent.ACTION_DOWN){
-            View focused=findFocus();java.util.ArrayList<View> choices=new java.util.ArrayList<>();
-            if(speedOptions.getVisibility()==VISIBLE&&focused!=null&&focused.getParent()==speedOptions){for(int i=0;i<speedOptions.getChildCount();i++)choices.add(speedOptions.getChildAt(i));}
-            else for(View candidate:new View[]{rewind,toggle,forward,episodes,routes,tracks,speed,favorite})if(candidate.isShown()&&candidate.isEnabled())choices.add(candidate);
-            if(!choices.isEmpty()){int index=choices.indexOf(focused);int direction=key==KeyEvent.KEYCODE_DPAD_LEFT?-1:1;choices.get((Math.max(0,index)+direction+choices.size())%choices.size()).requestFocusFromTouch();}
-            arm();
-        }
-        return true;
+        return false;
     }
+
+    private void moveControlFocus(int direction) {
+        View focused = findFocus();
+        java.util.ArrayList<View> choices = new java.util.ArrayList<>();
+        if (speedOptions.getVisibility() == VISIBLE && focused != null && focused.getParent() == speedOptions) {
+            for (int i = 0; i < speedOptions.getChildCount(); i++) choices.add(speedOptions.getChildAt(i));
+        } else {
+            for (View candidate : new View[]{rewind, toggle, forward, episodes, routes, tracks, speed, favorite}) {
+                if (candidate.isShown() && candidate.isEnabled()) choices.add(candidate);
+            }
+        }
+        if (!choices.isEmpty()) {
+            int index = Math.max(0, choices.indexOf(focused));
+            choices.get((index + direction + choices.size()) % choices.size()).requestFocusFromTouch();
+        }
+    }
+
     boolean remoteKey(KeyEvent event) { return remoteKey(event, event.getKeyCode()); }
     boolean remoteKey(KeyEvent event, int key) {
         if(navigationKey(event,key))return true;
-        int direction = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_MEDIA_REWIND ? -1
-                : key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ? 1 : 0;
+        boolean horizontal = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT;
+        int direction = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_MEDIA_REWIND
+                ? -1 : horizontal || key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ? 1 : 0;
         if (direction == 0) return false;
-        long now = android.os.SystemClock.uptimeMillis();
+        boolean navigateOnTap = horizontal && remoteNavigation && visible();
+        long downTime = event.getDownTime(), now = event.getEventTime();
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            if (playback.duration() <= 0) return false;
-            if (!remoteSeek.active() || remoteSeek.direction() != direction) {
-                cancelRemoteSeek();
-                remoteSeek.begin(direction, playback.position(), playback.duration(), now);
-                if (!visible()) show();
-                removeCallbacks(dismiss);
-                postDelayed(remoteRepeat, ViewConfiguration.getLongPressTimeout());
+            if (event.getRepeatCount() > 0) return remoteSeek.active() || navigateOnTap;
+            cancelRemoteSeek();
+            long duration = playback.duration();
+            if (duration <= 0) {
+                if (navigateOnTap) { moveControlFocus(direction); arm(); }
+                return navigateOnTap;
             }
+            remoteSeek.begin(direction, playback.position(), duration, downTime);
+            if (!visible()) show();
+            feedback.setText("");
+            removeCallbacks(dismiss);
+            long elapsed = android.os.SystemClock.uptimeMillis() - downTime;
+            postDelayed(remoteRepeat, Math.max(0L, remoteHoldDelayMs - elapsed));
             return true;
         }
         if (event.getAction() == KeyEvent.ACTION_UP) {
-            if (remoteSeek.active() && remoteSeek.direction() == direction) {
-                remoteSeek.preview(now);
-                boolean held = remoteSeek.holding();
-                long target = remoteSeek.finish(now, playback.position(), event.isCanceled());
-                removeCallbacks(remoteRepeat); dragging = false;
-                if (target >= 0) playback.seek(target);
-                refresh();
-                feedback.setText(target < 0 ? "" : held ? "已定位 " + stamp(target)
-                        : direction < 0 ? "快退 5 秒" : "快进 5 秒");
-                arm();
-            }
+            if (!remoteSeek.matches(direction, downTime)) return navigateOnTap;
+            boolean held = remoteSeek.heldAt(now);
+            boolean moveFocus = navigateOnTap && !held && !event.isCanceled();
+            long target = remoteSeek.finish(now, playback.position(),
+                    event.isCanceled() || moveFocus || playback.duration() <= 0L);
+            removeCallbacks(remoteRepeat);
+            dragging = false;
+            if (moveFocus) moveControlFocus(direction);
+            if (target >= 0L) playback.seek(target);
+            refresh();
+            feedback.setText(target < 0L ? "" : held ? "已定位 " + stamp(target)
+                    : direction < 0 ? "快退 5 秒" : "快进 5 秒");
+            arm();
             return true;
         }
         return false;
