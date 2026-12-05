@@ -19,6 +19,7 @@ final class BlCard extends LinearLayout {
     private final LinearLayout badges;
     private final TextView title,owner,views,danmaku,duration;
     private final Drawable playIcon,liveIcon,authorIcon;
+    private BlItem bound;
 
     BlCard(BlUi ui,BlImages images){
         super(ui.context);
@@ -76,26 +77,37 @@ final class BlCard extends LinearLayout {
         return label;
     }
 
-    void bind(BlItem item){
+    void bind(BlItem item){bind(item,item.count,item.picture);}
+    void bind(BlItem item,long playCount,String picture){
+        bound=item;
         title.setText(item.title);
         boolean live=item.kind.equals("live"),video=item.kind.equals("video"),folder=item.kind.equals("folder");
         String subtitle=folder?"收藏夹":live?"直播":item.kind.equals("season")?"番剧":"";
         owner.setText(item.owner.isEmpty()?subtitle:item.owner);
         owner.setCompoundDrawables(video&&!item.owner.isEmpty()?authorIcon:null,null,null,null);
 
-        boolean hasViews=video||live||item.count>0;
         boolean hasDanmaku=video&&item.danmakuCount>=0;
         boolean hasDuration=item.duration>0;
-        views.setText(BlUi.count(item.count)+(folder?" 个视频":""));
-        views.setVisibility(hasViews?VISIBLE:GONE);
         views.setCompoundDrawables(live?liveIcon:video?playIcon:null,null,null,null);
         danmaku.setText(hasDanmaku?BlUi.count(item.danmakuCount):"");
         danmaku.setVisibility(hasDanmaku?VISIBLE:GONE);
         duration.setText(hasDuration?BlUi.time(item.duration):"");
         duration.setVisibility(hasDuration?VISIBLE:GONE);
-        badges.setVisibility(hasViews||hasDanmaku||hasDuration?VISIBLE:GONE);
-        images.load(cover,item.picture,true);
+        showCount(playCount);
+        images.load(cover,picture,true);
         setContentDescription(item.title);
+    }
+    void updateHistoryCount(String id,long count){
+        if(bound!=null&&bound.count<0&&bound.id.equals(id))showCount(count);
+    }
+    void updateFavoriteCover(String id,String picture){
+        if(bound!=null&&bound.kind.equals("folder")&&bound.id.equals(id))images.load(cover,picture,true);
+    }
+    private void showCount(long count){
+        boolean hasViews=count>=0&&(bound.kind.equals("video")||bound.kind.equals("live")||count>0);
+        views.setText(hasViews?BlUi.count(count)+(bound.kind.equals("folder")?" 个视频":""):"");
+        views.setVisibility(hasViews?VISIBLE:GONE);
+        badges.setVisibility(hasViews||danmaku.getVisibility()==VISIBLE||duration.getVisibility()==VISIBLE?VISIBLE:GONE);
     }
 
     @Override protected void onMeasure(int widthSpec,int heightSpec){

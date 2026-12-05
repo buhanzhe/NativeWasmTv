@@ -33,6 +33,8 @@ final class BlApi {
     private final Object signingLock=new Object();
     private volatile long serverOffset;
     private String wbi="";private long wbiTime;private boolean bootstrapped;private JSONObject historyCursor=new JSONObject();
+    private long recentHistoryUser;
+    private JSONArray recentHistory=new JSONArray();
     BlApi(OkHttpClient client,SharedPreferences prefs,JSONObject config){
         this.client=client;this.prefs=prefs;this.config=config;
         try{JSONArray a=new JSONArray(prefs.getString("cookies","[]"));for(int i=0;i<a.length();i++){JSONObject c=a.getJSONObject(i);Cookie.Builder b=new Cookie.Builder().name(c.getString("name")).value(c.getString("value")).domain(c.getString("domain")).path(c.optString("path","/"));b.expiresAt(c.optLong("expires",Long.MAX_VALUE));if(c.optBoolean("secure"))b.secure();cookies.add(b.build());}}catch(Exception ignored){}
@@ -40,7 +42,7 @@ final class BlApi {
     synchronized boolean signedIn(){for(Cookie c:cookies)if(c.name().equals("SESSDATA")&&c.expiresAt()>System.currentTimeMillis()&&!c.value().isEmpty())return true;return false;}
     synchronized String cookie(String name){for(Cookie c:cookies)if(c.name().equals(name)&&c.expiresAt()>System.currentTimeMillis())return c.value();return "";}
     synchronized String cookieHeader(HttpUrl url){StringBuilder s=new StringBuilder();for(Cookie c:cookies)if(c.matches(url)&&c.expiresAt()>System.currentTimeMillis()){if(s.length()>0)s.append("; ");s.append(c.name()).append('=').append(c.value());}return s.toString();}
-    synchronized void logout(){cookies.clear();prefs.edit().remove("cookies").remove("user").apply();}
+    synchronized void logout(){cookies.clear();recentHistory=new JSONArray();recentHistoryUser=0;prefs.edit().remove("cookies").remove("user").apply();}
     private synchronized void receiveCookies(Response response){
         String host=response.request().url().host();if(!host.equals("bilibili.com")&&!host.endsWith(".bilibili.com"))return;
         for(String header:response.headers("Set-Cookie")){
@@ -98,7 +100,10 @@ final class BlApi {
     // Call.cancel schedules HTTP/2 RST on OkHttp's writer. Response.close may write it inline.
     void cancel(Response response){if(response.body() instanceof OwnedBody)((OwnedBody)response.body()).call.cancel();}
     byte[] bytes(String url,int limit)throws Exception{
-        try(Response r=execute(request(url).build())){if(!r.isSuccessful()||r.body()==null)throw BlDiagnostics.response(r);InputStream in=r.body().byteStream();if("deflate".equalsIgnoreCase(r.header("Content-Encoding")))in=new java.util.zip.InflaterInputStream(in);try{return read(in,limit);}catch(IOException e){throw new BlDiagnostics.Failure("响应读取",e.getMessage(),r.request(),r.code(),0,"",r.header("Content-Type",""),e);}}
+        return bytes(url,limit,null,null);
+    }
+    byte[] bytes(String url,int limit,Set<Call> owner,java.util.concurrent.atomic.AtomicBoolean cancelled)throws Exception{
+        try(Response r=execute(request(url).build(),owner,cancelled)){if(!r.isSuccessful()||r.body()==null)throw BlDiagnostics.response(r);InputStream in=r.body().byteStream();if("deflate".equalsIgnoreCase(r.header("Content-Encoding")))in=new java.util.zip.InflaterInputStream(in);try{return read(in,limit);}catch(IOException e){throw new BlDiagnostics.Failure("响应读取",e.getMessage(),r.request(),r.code(),0,"",r.header("Content-Type",""),e);}}
     }
     static byte[] read(InputStream in,int max)throws IOException{ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] chunk=new byte[16384];int n;while((n=in.read(chunk))!=-1){if(b.size()+n>max)throw new IOException("响应超过大小限制");b.write(chunk,0,n);}return b.toByteArray();}
     String endpoint(String origin,String path){
@@ -117,8 +122,28 @@ final class BlApi {
         return data(json(request(query(API,path,map(pairs),path.contains("/wbi/")),DASH_UA).build()));
     }
     JSONObject post(String path,String... pairs)throws Exception{
-        requireLogin();FormBody.Builder body=new FormBody.Builder();Map<String,String> data=map(pairs);data.put("csrf",cookie("bili_jct"));for(Map.Entry<String,String> p:data.entrySet())body.add(p.getKey(),p.getValue());
-        return json(request(endpoint(API,path)).post(body.build()).build());
+        requireLogin();return json(postRequest(endpoint(API,path),cookie("bili_jct"),pairs));
+    }
+    private Request postRequest(String url,String csrf,String... pairs){
+        FormBody.Builder body=new FormBody.Builder();Map<String,String> data=map(pairs);
+        data.put("csrf",csrf);
+        for(Map.Entry<String,String> p:data.entrySet())body.add(p.getKey(),p.getValue());
+        return request(url).post(body.build()).build();
+    }
+    synchronized String historySession(){return signedIn()?cookie("bili_jct"):"";}
+    void reportHistory(String session,long aid,String bvid,long cid,long progress,long episode,long season,int subtype)throws Exception{
+        Request heartbeat;
+        synchronized(this){
+            if(session.isEmpty()||!session.equals(historySession()))return;
+            String path="/x/click-interface/web/heartbeat";
+            // Fixture origins are isolated from production cookie storage.
+            String url=config.optBoolean("testPreferences",false)?endpoint(API,path):API+path;
+            heartbeat=postRequest(url,session,"aid",aid>0?Long.toString(aid):null,
+                    "bvid",aid<=0?bvid:null,"cid",Long.toString(cid),"played_time",Long.toString(progress),
+                    "type",episode>0?"4":"3","epid",episode>0?Long.toString(episode):null,
+                    "sid",season>0?Long.toString(season):null,"sub_type",subtype>0?Integer.toString(subtype):null);
+        }
+        json(heartbeat);
     }
     private JSONObject json(Request request)throws Exception{
         try(Response r=execute(request)){
@@ -173,6 +198,10 @@ final class BlApi {
         JSONObject d=data(get("/x/web-interface/wbi/index/top/feed/rcmd","fresh_type","3","ps","24","fresh_idx",""+page,"fresh_idx_1h",""+page,"feed_version","V8"));return array(d,"item");
     }
     JSONObject detail(String bvid)throws Exception{return data(get("/x/web-interface/view",bvid.startsWith("BV")?"bvid":"aid",bvid));}
+    long videoPlayCount(String id)throws Exception{
+        JSONObject stat=detail(id).optJSONObject("stat");
+        return stat==null?-1:stat.optLong("view",-1);
+    }
     JSONArray related(String bvid)throws Exception{return array(get("/x/web-interface/archive/related","bvid",bvid),"data");}
     JSONObject play(String bvid,long cid,int quality)throws Exception{
         JSONObject d=data(get("/x/player/playurl","bvid",bvid,"cid",""+cid,"qn",""+quality,"fnval","1","fnver","0","fourk","0","type","mp4","platform","html5","otype","json"));
@@ -184,14 +213,25 @@ final class BlApi {
     JSONObject episodeDash(long ep,long cid)throws Exception{
         String[] query={"ep_id",""+ep,"cid",""+cid,"qn",DASH_MAX_QUALITY,"fnval",DASH_FORMATS,"fnver","0","fourk","1"};
         try{
-            JSONObject video=getDash("/pgc/player/web/v2/playurl",query).optJSONObject("video_info");
-            if(video!=null&&(video.optJSONObject("dash")!=null||array(video,"durl").length()>0))return video;
+            JSONObject result=getDash("/pgc/player/web/v2/playurl",query);
+            JSONObject video=result.optJSONObject("video_info");
+            PlaybackAccess access=playbackAccess(result,true);
+            if(access==PlaybackAccess.LOGIN)throw new PlaybackDenied(access);
+            if(video!=null&&(playbackAccess(video,true)!=null||video.optJSONObject("dash")!=null||array(video,"durl").length()>0))return video;
+            if(access!=null)throw new PlaybackDenied(access);
         }catch(Exception error){
+            if(playbackAccess(error)!=null)throw error;
             diagnostics.record("番剧 v2 DASH 接口失败",error,"尝试番剧兼容接口");
         }
         return getDash("/pgc/player/web/playurl",query);
     }
     JSONArray search(String word,String type,int page)throws Exception{return array(data(get("/x/web-interface/wbi/search/type","keyword",word,"search_type",type,"page",""+page,"page_size","24")),"result");}
+    static boolean searchRequiresBrowser(Throwable error){
+        if(!(error instanceof BlDiagnostics.Failure))return false;
+        BlDiagnostics.Failure failure=(BlDiagnostics.Failure)error;
+        return failure.apiCode==-101||failure.apiCode==-352||failure.apiCode==-412
+                ||failure.http==401||failure.http==403||failure.http==412||failure.http==429;
+    }
     List<String> trendingSearches()throws Exception{
         JSONObject trending=data(get("/x/web-interface/wbi/search/square","limit","10")).optJSONObject("trending");
         JSONArray rows=array(trending,"list");
@@ -203,10 +243,46 @@ final class BlApi {
         }
         return new ArrayList<>(words);
     }
-    JSONArray history(int page)throws Exception{if(!signedIn())return new JSONArray(prefs.getString("history","[]"));if(page==1)historyCursor=new JSONObject();JSONObject value=data(get("/x/web-interface/history/cursor","ps","24","view_at",""+historyCursor.optLong("view_at"),"max",""+historyCursor.optLong("max"),"business",historyCursor.optString("business","archive")));JSONObject cursor=value.optJSONObject("cursor");if(cursor!=null)historyCursor=cursor;return array(value,"list");}
-    JSONArray dynamic(String offset)throws Exception{requireLogin();return array(data(get("/x/polymer/web-dynamic/v1/feed/all","type","video","offset",offset)),"items");}
+    JSONArray history(int page)throws Exception{
+        if(!signedIn())return new JSONArray(prefs.getString("history","[]"));
+        long user=uid();
+        if(page==1)historyCursor=new JSONObject();
+        JSONObject value=data(get("/x/web-interface/history/cursor","ps","24","view_at",""+historyCursor.optLong("view_at"),"max",""+historyCursor.optLong("max"),"business",historyCursor.optString("business","archive")));
+        JSONObject cursor=value.optJSONObject("cursor");if(cursor!=null)historyCursor=cursor;
+        JSONArray rows=array(value,"list");
+        return page==1?mergeRecentHistory(user,rows):rows;
+    }
+    static final class Page {
+        final JSONArray rows;
+        final boolean more;
+        final String offset;
+        final long total;
+        Page(JSONArray rows,boolean more,String offset,long total){this.rows=rows;this.more=more;this.offset=offset;this.total=total;}
+    }
+    Page dynamic(int page,String offset)throws Exception{
+        requireLogin();
+        JSONObject feed=data(get("/x/polymer/web-dynamic/v1/feed/all","type","video","timezone_offset","-480",
+                "page",Integer.toString(page),"offset",offset.isEmpty()?null:offset));
+        String next=feed.optString("offset");
+        return new Page(array(feed,"items"),feed.optBoolean("has_more")&&!next.isEmpty()&&!next.equals(offset),next,-1);
+    }
     JSONArray favoriteFolders()throws Exception{requireLogin();return array(data(get("/x/v3/fav/folder/created/list-all","up_mid",""+uid())),"list");}
-    JSONArray favorites(long id,int page)throws Exception{requireLogin();return array(data(get("/x/v3/fav/resource/list","media_id",""+id,"pn",""+page,"ps","24","order","mtime","type","0")),"medias");}
+    Page favorites(long id,int page)throws Exception{
+        requireLogin();
+        JSONObject folder=data(get("/x/v3/fav/resource/list","media_id",Long.toString(id),
+                "pn",Integer.toString(page),"ps","20","type","0"));
+        JSONArray medias=array(folder,"medias"),videos=new JSONArray();
+        for(int i=0;i<medias.length();i++){
+            JSONObject item=medias.optJSONObject(i);
+            if(item!=null&&item.optInt("type",2)==2)videos.put(item);
+        }
+        JSONObject info=folder.optJSONObject("info");
+        return new Page(videos,folder.optBoolean("has_more"),"",info==null?-1:info.optLong("media_count",-1));
+    }
+    String favoritePreview(long id)throws Exception{
+        JSONObject first=favorites(id,1).rows.optJSONObject(0);
+        return first==null||first.isNull("cover")?"":first.optString("cover");
+    }
     JSONArray later()throws Exception{requireLogin();return array(data(get("/x/v2/history/toview")),"list");}
     JSONArray followedSeasons(int type,int page)throws Exception{
         requireLogin();
@@ -218,7 +294,8 @@ final class BlApi {
     JSONArray followed(int page)throws Exception{requireLogin();return array(data(get("/x/relation/followings","vmid",""+uid(),"pn",""+page,"ps","24","order","desc")),"list");}
     JSONArray uploads(long mid,int page)throws Exception{return array(data(get("/x/space/wbi/arc/search","mid",""+mid,"pn",""+page,"ps","24","order","pubdate")).optJSONObject("list"),"vlist");}
     JSONArray region(int rid,int page)throws Exception{JSONObject d=data(get("/x/web-interface/region/feed/rcmd","from_region",""+rid,"display_id",""+page,"request_cnt","15","device","web","plat","30"));JSONArray list=array(d,"archives");return list.length()>0?list:array(d,"items");}
-    JSONArray seasons(int page,int seasonType)throws Exception{return array(data(get("/pgc/season/index/result","season_type",""+seasonType,"type","1","page",""+page,"pagesize","24","order","3","sort","0")),"list");}
+    JSONObject seasonIndex(int page,int seasonType)throws Exception{return data(get("/pgc/season/index/result","season_type",""+seasonType,"type","1","page",""+page,"pagesize","24","order","3","sort","0"));}
+    JSONArray seasons(int page,int seasonType)throws Exception{return array(seasonIndex(page,seasonType),"list");}
     JSONObject season(long id)throws Exception{return data(get("/pgc/view/web/season","season_id",""+id));}
     JSONObject episodePlay(long episode,long cid,int quality)throws Exception{return data(get("/pgc/player/web/playurl","ep_id",""+episode,"cid",""+cid,"qn",""+quality,"fnval","1","fourk","0"));}
     JSONArray comments(long aid,int page)throws Exception{return array(data(get("/x/v2/reply","type","1","oid",""+aid,"pn",""+page,"ps","20","sort","2")),"replies");}
@@ -235,10 +312,46 @@ final class BlApi {
     JSONObject liveLegacy(long room,int quality)throws Exception{return BlLiveStreams.legacy(data(get(LIVE,"/room/v1/Room/playUrl",map("cid",""+room,"platform","h5","quality","4","qn",""+quality),false)));}
     JSONObject qr()throws Exception{return data(get(PASSPORT,"/x/passport-login/web/qrcode/generate",map(),false));}
     JSONObject poll(String key)throws Exception{return data(get(PASSPORT,"/x/passport-login/web/qrcode/poll",map("qrcode_key",key),false));}
-    void remember(JSONObject video,long cid){try{
-        JSONArray old=new JSONArray(prefs.getString("history","[]")),a=new JSONArray();JSONObject item=new JSONObject();for(String key:new String[]{"bvid","aid","title","pic","duration","owner","stat"})if(video.has(key))item.put(key,video.opt(key));item.put("cid",cid);a.put(item);
-        for(int i=0;i<old.length()&&a.length()<100;i++){JSONObject v=old.optJSONObject(i);if(v!=null&&!v.optString("bvid").equals(video.optString("bvid")))a.put(v);}prefs.edit().putString("history",a.toString()).apply();
-    }catch(Exception ignored){}}
+    synchronized void remember(JSONObject video,long cid){try{
+        JSONObject item=new JSONObject();for(String key:new String[]{"bvid","aid","title","pic","duration","owner","stat"})if(video.has(key))item.put(key,video.opt(key));item.put("cid",cid);
+        JSONArray old=new JSONArray(prefs.getString("history","[]"));
+        prefs.edit().putString("history",prependHistory(item,old,100).toString()).apply();
+        long user=uid();
+        if(user>0&&signedIn()){
+            if(user!=recentHistoryUser){recentHistoryUser=user;recentHistory=new JSONArray();}
+            recentHistory=prependHistory(item,recentHistory,20);
+        }
+    }catch(JSONException ignored){}}
+    private static JSONArray prependHistory(JSONObject item,JSONArray previous,int limit){
+        JSONArray rows=new JSONArray().put(item);
+        String key=historyKey(item);
+        for(int i=0;i<previous.length()&&rows.length()<limit;i++){
+            JSONObject entry=previous.optJSONObject(i);
+            if(entry!=null&&!key.equals(historyKey(entry)))rows.put(entry);
+        }
+        return rows;
+    }
+    private static String historyKey(JSONObject item){
+        JSONObject detail=item.optJSONObject("history");
+        String bvid=item.optString("bvid",detail==null?"":detail.optString("bvid"));
+        return !bvid.isEmpty()?bvid:Long.toString(detail==null?item.optLong("aid"):detail.optLong("oid"));
+    }
+    private synchronized JSONArray mergeRecentHistory(long user,JSONArray server){
+        if(user<=0||user!=recentHistoryUser||user!=uid()||recentHistory.length()==0)return server;
+        Set<String> synced=new HashSet<>();
+        for(int i=0;i<server.length();i++){
+            JSONObject item=server.optJSONObject(i);
+            if(item!=null)synced.add(historyKey(item));
+        }
+        JSONArray unconfirmed=new JSONArray(),merged=new JSONArray();
+        for(int i=0;i<recentHistory.length();i++){
+            JSONObject item=recentHistory.optJSONObject(i);
+            if(item!=null&&!synced.contains(historyKey(item))){unconfirmed.put(item);merged.put(item);}
+        }
+        recentHistory=unconfirmed;
+        for(int i=0;i<server.length();i++)merged.put(server.opt(i));
+        return merged;
+    }
     int lastWatchedPart(JSONObject video){
         JSONArray parts=array(video,"pages");
         String bvid=video.optString("bvid");
@@ -263,5 +376,37 @@ final class BlApi {
     void savePosition(String bvid,long cid,long position){SharedPreferences.Editor edit=prefs.edit();String key="position:"+bvid+":"+cid;int count=0;for(String existing:prefs.getAll().keySet())if(existing.startsWith("position:")){if(++count>=256&&!existing.equals(key))edit.remove(existing);}edit.putLong(key,position).apply();}
     static JSONArray array(JSONObject object,String name){if(object==null)return new JSONArray();JSONArray a=object.optJSONArray(name);return a==null?new JSONArray():a;}
     void close(){closed=true;for(Call call:pending)call.cancel();pending.clear();transportFailures.clear();}
+    enum PlaybackAccess {
+        LOGIN("登录后才能观看"),
+        MEMBER("观看正片需要哔哩哔哩大会员"),
+        PURCHASE("购买后才能观看正片"),
+        PREVIEW("当前仅提供试看，正片有观看权限限制");
+        final String notice;
+        PlaybackAccess(String notice){this.notice=notice;}
+    }
+    private static boolean flag(JSONObject data,String key){
+        return data.optBoolean(key)||data.optInt(key)==1;
+    }
+    static PlaybackAccess playbackAccess(JSONObject data,boolean episode){
+        if(flag(data,"need_login")||data.optInt("error_code")==-101||data.optInt("code")==-101)return PlaybackAccess.LOGIN;
+        if(flag(data,"need_pay"))return PlaybackAccess.PURCHASE;
+        if(flag(data,"need_vip"))return PlaybackAccess.MEMBER;
+        if(episode&&flag(data,"is_preview"))return data.optInt("status")==13?PlaybackAccess.MEMBER:PlaybackAccess.PREVIEW;
+        return null;
+    }
+    static PlaybackAccess playbackAccess(Exception error){
+        if(error instanceof PlaybackDenied)return ((PlaybackDenied)error).access;
+        if(!(error instanceof ApiException))return null;
+        if(((ApiException)error).code==-101)return PlaybackAccess.LOGIN;
+        String message=error.getMessage();
+        if(message.contains("请先登录")||message.contains("登录后才能观看")||message.contains("登录后可观看"))return PlaybackAccess.LOGIN;
+        if(message.contains("需要大会员")||message.contains("大会员专享"))return PlaybackAccess.MEMBER;
+        if(message.contains("购买后观看")||message.contains("购买后才能观看"))return PlaybackAccess.PURCHASE;
+        return null;
+    }
+    private static final class PlaybackDenied extends IOException{
+        final PlaybackAccess access;
+        PlaybackDenied(PlaybackAccess access){super(access.notice);this.access=access;}
+    }
     static final class ApiException extends BlDiagnostics.Failure{final int code;ApiException(int code,String message){this(code,message,null,"");}ApiException(int code,String message,Request request,String trace){super("接口业务",(code==-101?"请先登录":message)+" ("+code+")",request,request==null?0:200,code,trace,"application/json",null);this.code=code;}}
 }

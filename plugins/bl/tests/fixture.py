@@ -4,6 +4,8 @@ args.add_argument('--premium-dash',action='store_true',help='Advertise a test HE
 args.add_argument('--dash-resume',action='store_true',help='Cut the video response, reject one range mirror and the default AAC track')
 args.add_argument('--seek-stall',action='store_true',help='Stall the initial DASH video read while allowing later seek ranges')
 args.add_argument('--check-media-cache',action='store_true',help='Require playback requests to opt out of HTTP cache storage')
+args.add_argument('--dense-danmaku',action='store_true',help='Fill available scrolling lanes for animation measurements')
+args.add_argument('--film-latency-ms',type=int,default=0,help='Delay film catalog, detail and cover requests for UI latency tests')
 options=args.parse_args()
 ROOT=pathlib.Path(__file__).resolve().parents[3]
 work=ROOT/'.codex-tmp/bl';work.mkdir(parents=True,exist_ok=True)
@@ -11,6 +13,7 @@ s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);s.connect(('1.1.1.1',80));host
 if options.host:host=options.host
 base=f'http://{host}:39626'
 faults={'mode':''};fault_lock=threading.Lock()
+watch_history={};history_lock=threading.Lock()
 def dash_track(track_id,filename,codecs,bandwidth,*,reject=False,snake_case=False):
     address=f'{base}/{filename}?track={track_id}'
     primary=address+('&fail=1' if options.dash_fallbacks or options.dash_reject_all or reject else '')
@@ -21,6 +24,11 @@ def dash_track(track_id,filename,codecs,bandwidth,*,reject=False,snake_case=Fals
         'backup_url' if snake_case else 'backupUrl':[backup],
     }
 def video(i=0):return dict(bvid='BV1xx411c7mD' if i==0 else 'BV'+str(1000000000+i),aid=1000+i,cid=2000+i,title=f'BL 原生兼容测试 {i+1:02d}',pic=base+'/cover.png',duration=40,owner=dict(mid=123,name='Native View 测试'),stat=dict(view=123456+i,danmaku=17),desc='本地测试视频，验证单 View 界面、共享 OkHttp、遥控器和旧系统播放。',pages=[dict(cid=2000+i,page=1,part='第一集'),dict(cid=3000+i,page=2,part='第二集')])
+def history_video(item, progress=0, *, bvid=True, views=None):
+ row=dict(title=item['title'],cover=item['pic'],author_name=item['owner']['name'],duration=item['duration'],progress=progress,
+          history=dict(business='archive',oid=item['aid'],bvid=item['bvid'] if bvid else '',cid=item['cid']))
+ if views is not None:row['stat']={'view':views}
+ return row
 def varint(n):
  data=bytearray()
  while n>127:data.append((n&127)|128);n>>=7
@@ -28,9 +36,12 @@ def varint(n):
 def field(tag,value):return varint(tag)+((varint(len(value))+value) if isinstance(value,bytes) else varint(value))
 def danmaku_segment(index):
  result=b''
- for i in range(15):
-  mode=[1,5,4][i%3];at=(index-1)*10000+300+(i//3)*1900
-  text=f'{["滚动弹幕","顶部固定","底部固定"][i%3]} · 分段{index} / {i}'.encode()
+ for i in range(100 if options.dense_danmaku else 15):
+  mode=1 if options.dense_danmaku else [1,5,4][i%3]
+  offset=i*96 if options.dense_danmaku else (i//3)*1900
+  at=(index-1)*10000+300+offset
+  name={1:'滚动弹幕',5:'顶部固定',4:'底部固定'}[mode]
+  text=f'{name} · 分段{index} / {i}'.encode()
   result+=field(10,field(8,index*100+i)+field(16,at)+field(24,mode)+field(32,25)+field(40,[0xffffff,0xaaccff,0x88ff88][i%3])+field(58,text)+field(72,10))
  return result
 def live_packet(op,body,version=1):return struct.pack('>IHHII',16+len(body),16,version,op,1)+body
@@ -50,6 +61,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if p.path=='/__fixture/fault':
    with fault_lock:faults['mode']=q.get('mode',[''])[0]
    return self.response(200,{'code':0})
+  if p.path=='/__fixture/watch-history':
+   with history_lock:rows=list(watch_history.values())
+   return self.response(200,rows)
   if p.path=='/x/web-interface/popular':
    with fault_lock:mode=faults['mode'];faults['mode']=''
    if mode=='http':
@@ -83,7 +97,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     time.sleep(1);body=json.dumps({'cmd':'DANMU_MSG','info':[[0,1,25,0xffffff],f'直播弹幕测试 {i}',[1,'fixture']]},ensure_ascii=False).encode();self.connection.sendall(frame(live_packet(5,zlib.compress(live_packet(5,body)),2)))
    self.close_connection=True;return
   if p.path=='/bl.jar':return self.response(200,(ROOT/'plugins/bl/dist/bl.jar').read_bytes(),'application/java-archive')
-  if p.path=='/cover.png':return self.response(200,(ROOT/'plugins/bl/assets/background.png').read_bytes(),'image/png')
+  if p.path=='/cover.png':
+   if q.get('film'):time.sleep(options.film_latency_ms/2000)
+   return self.response(200,(ROOT/'plugins/bl/assets/background.png').read_bytes(),'image/png')
   if p.path in ['/video.mp4','/video-only.mp4','/audio-only.m4a','/hevc.mp4','/hi-res.m4a','/dolby.m4a','/ac3.m4a']:
    if options.check_media_cache and 'no-store' not in self.headers.get('Cache-Control',''):
     return self.response(400,b'Media must request no-store','text/plain')
@@ -116,28 +132,92 @@ class Handler(http.server.BaseHTTPRequestHandler):
    return
   data={};code=0
   if p.path=='/x/frontend/finger/spi':data={'b_3':'native-device-fixture'}
-  elif p.path=='/x/web-interface/nav':code=-101;data={'isLogin':False,'wbi_img':{'img_url':'https://i0.hdslb.com/bfs/wbi/'+'a'*32+'.png','sub_url':'https://i0.hdslb.com/bfs/wbi/'+'b'*32+'.png'}}
+  elif p.path=='/x/web-interface/nav':
+   signed_in='SESSDATA=local-fixture' in self.headers.get('Cookie','')
+   code=0 if signed_in else -101
+   data={'isLogin':signed_in,'wbi_img':{'img_url':'https://i0.hdslb.com/bfs/wbi/'+'a'*32+'.png','sub_url':'https://i0.hdslb.com/bfs/wbi/'+'b'*32+'.png'}}
+   if signed_in:data.update(mid=123,uname='本地测试用户')
   elif p.path=='/x/web-interface/region/feed/rcmd':
    data={'items':[dict(video(0),title='分区视频 '+q.get('from_region',[''])[0])]}
   elif p.path.endswith('/feed/rcmd'):data={'item':[video(i) for i in range(offset,min(offset+24,72))]}
   elif p.path=='/x/web-interface/popular':data={'list':[video(i) for i in range(offset,min(offset+24,72))]}
   elif p.path=='/x/web-interface/view':
    bvid=q.get('bvid',[''])[0]
-   data=video(int(bvid[2:])-1000000000 if re.fullmatch(r'BV1000000[0-9]{3}',bvid) else 0)
+   aid=q.get('aid',[''])[0]
+   if aid=='99998':return self.response(200,dict(code=-404,message='video unavailable'))
+   if aid=='1002':data=dict(video(2),stat={'view':67890})
+   else:data=video(int(bvid[2:])-1000000000 if re.fullmatch(r'BV1000000[0-9]{3}',bvid) else 0)
   elif p.path.endswith('/search/type'):
    kind=q.get('search_type',['video'])[0]
-   if kind=='live_room':data={'result':[dict(roomid=42,title='直播搜索结果',uname='fixture',cover=base+'/cover.png')]}
+   keyword=q.get('keyword',[''])[0]
+   if keyword=='访客验证 & 测试':data={'v_voucher':'fixture-verification'}
+   elif keyword=='访客登录限制':code=-101
+   elif kind=='live_room':data={'result':[dict(roomid=42,title='直播搜索结果',uname='fixture',cover=base+'/cover.png')]}
    else:data={'result':[video(i+4) for i in range(12)]}
   elif p.path=='/x/web-interface/wbi/search/square':data={'trending':{'list':[{'keyword':'BL 热搜示例'}]}}
   elif p.path=='/pgc/season/index/result':
-   name={'2':'电影','3':'纪录片','5':'电视剧'}.get(q.get('season_type',['1'])[0],'番剧')
-   data={'list':[dict(season_id=101,title=name+'分类测试',cover=base+'/cover.png')]}
+   kind=q.get('season_type',['1'])[0]
+   name={'2':'电影','3':'纪录片','5':'电视剧'}.get(kind,'番剧')
+   if options.film_latency_ms:
+    time.sleep(options.film_latency_ms/1000)
+    data={'list':[dict(season_id=int(kind)*100+i,title=name+'分类测试 '+str(i+1),cover=base+f'/cover.png?film={kind}-{i}') for i in range(8)]}
+   else:data={'list':[dict(season_id=101,title=name+'分类测试',cover=base+'/cover.png')]}
+  elif p.path=='/pgc/view/web/season' and options.film_latency_ms:
+   time.sleep(options.film_latency_ms/1000)
+   season=int(q.get('season_id',['0'])[0]);name='电视剧' if season//100==5 else '电影'
+   data={'season_id':season,'title':name+'分类测试','type':season//100,'episodes':[
+       dict(id=season*100+i,aid=1000+i,cid=2000+i,bvid=video(i)['bvid'],title=str(i+1),long_title='测试剧集 '+str(i+1))
+       for i in range(12)]}
   elif p.path=='/x/space/bangumi/follow/list':
    name='追番' if q.get('type',['1'])[0]=='1' else '追剧'
    data={'list':[dict(season_id=101,title=name+'测试剧集',cover=base+'/cover.png')]}
+  elif p.path=='/x/v3/fav/folder/created/list-all':
+   data={'list':[dict(id=29,title='分页测试收藏夹',media_count=165,cover=base+'/cover.png?favorite=folder'),
+                 dict(id=30,title='空收藏夹',media_count=0,cover=base+'/cover.png?favorite=empty')]}
+  elif p.path=='/x/v3/fav/resource/list':
+   if q.get('ps')==['20'] and q.get('media_id')==['30']:
+    return self.response(200,dict(code=0,data={'info':{'media_count':0},'has_more':False,'medias':[]}))
+   if q.get('ps')!=['20'] or q.get('media_id')!=['29']:
+    return self.response(200,dict(code=-400,message='wrong favorite page parameters'))
+   medias=[]
+   if page==3:
+    medias=[dict(id=990,title='非视频收藏',type=12)]
+   else:
+    for index in range(7 if page==2 else 16 if page==10 else 20):
+     item=video((page-1)*20+index)
+     medias.append(dict(id=item['aid'],bvid=item['bvid'],type=2,title=item['title'],duration=40,
+         cover=item['pic']+('?favorite=first' if page==1 and index==0 else ''),
+         upper={'mid':123,'name':'收藏 UP 主'},cnt_info={'play':23456,'danmaku':32}))
+   data={'info':{'media_count':164},'has_more':page<10,'medias':medias}
+  elif p.path=='/x/polymer/web-dynamic/v1/feed/all':
+   expected_offset=None if page==1 else ['next-feed-cursor']
+   if q.get('offset')!=expected_offset or q.get('type')!=['video'] or q.get('timezone_offset')!=['-480']:
+    return self.response(200,dict(code=-400,message='wrong dynamic cursor'))
+   items=[]
+   for index in range(0,3) if page==1 else range(3,6):
+    item=video(index)
+    items.append(dict(id_str=str(95000+index),modules={
+        'module_author':{'mid':456,'name':'动态 UP 主'},
+        'module_dynamic':{'major':{'archive':dict(aid=item['aid'],bvid=item['bvid'],title='动态视频 '+str(index+1),
+            cover=item['pic'],duration_text='0:40',stat={'play':'4.2万','danmaku':'1,234'})}}}))
+   data={'has_more':page==1,'offset':'next-feed-cursor' if page==1 else '', 'items':items}
+  elif p.path=='/x/web-interface/history/cursor':
+   with history_lock:
+    reports=list(reversed(list(watch_history.values())))
+   rows=[history_video(video(entry['aid']-1000),entry['played_time']) for entry in reports]
+   if reports:
+    rows.extend([history_video(video(1),views=0),history_video(video(2),bvid=False),
+                 history_video(dict(video(3),aid=99998),bvid=False)])
+   data={'cursor':{'max':0,'view_at':0,'business':'archive'},'list':rows}
   elif p.path=='/x/web-interface/archive/related':return self.response(200,dict(code=0,data=[video(i+1) for i in range(8)]))
   elif p.path in ['/x/player/playurl','/x/player/wbi/playurl','/pgc/player/web/playurl','/pgc/player/web/v2/playurl']:
    quality=int(q.get('qn',['32'])[0]);data={'quality':quality,'format':'mp4','accept_quality':[16,32,64],'durl':[{'url':base+'/video.mp4?cid='+q.get('cid',['0'])[0],'backup_url':[base+'/video.mp4?backup=1'],'length':40000,'size':(options.video).stat().st_size}]}
+   with fault_lock:access=faults['mode']
+   if access=='login_required':return self.response(200,dict(code=-101,message='账号未登录'))
+   if access=='member_preview' and p.path.startswith('/pgc/'):
+    data.update(is_preview=1,status=13,error_code=-10403)
+    result={'video_info':data} if p.path.endswith('/v2/playurl') else data
+    return self.response(200,dict(code=0,result=result))
    fnval=q.get('fnval',['1'])[0]
    if fnval in ('16','4048'):
     if options.dash_resume and 'Windows NT 10.0' not in self.headers.get('User-Agent',''):
@@ -192,7 +272,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
   else:code=-404;data={}
   self.response(200,dict(code=code,message='fixture',data=data))
  def do_POST(self):
-  length=int(self.headers.get('Content-Length','0'));self.rfile.read(length);self.response(200,dict(code=0,data={}))
+  length=int(self.headers.get('Content-Length','0'));body=self.rfile.read(length)
+  if self.path=='/__fixture/watch-history':
+   with history_lock:watch_history.clear()
+  elif self.path=='/x/click-interface/web/heartbeat':
+   try:
+    form=urllib.parse.parse_qs(body.decode())
+    if form.get('csrf')!=['fixture-csrf'] or 'SESSDATA=local-fixture' not in self.headers.get('Cookie',''):
+     raise ValueError('fixture session missing')
+    report={name:int(form[name][0]) for name in ('aid','cid','played_time','type')}
+    with history_lock:watch_history[report['cid']]=report
+   except (KeyError,ValueError):return self.response(200,dict(code=-400,message='invalid heartbeat'))
+  self.response(200,dict(code=0,data={}))
 def serve(handler=Handler):
  http_server=http.server.ThreadingHTTPServer(('0.0.0.0',39626),handler)
  https_server=http.server.ThreadingHTTPServer(('0.0.0.0',39627),handler)

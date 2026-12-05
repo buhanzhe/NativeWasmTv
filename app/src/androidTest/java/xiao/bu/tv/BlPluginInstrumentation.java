@@ -20,7 +20,12 @@ public final class BlPluginInstrumentation extends Instrumentation {
         savedBlPreferences=getTargetContext().getSharedPreferences("ntv-bl",0).getAll();
         okhttp3.OkHttpClient client=NetworkClient.sharedClient().newBuilder().addInterceptor(new okhttp3.Interceptor(){public okhttp3.Response intercept(okhttp3.Interceptor.Chain chain)throws IOException{
             okhttp3.Request request=chain.request();String host=request.url().host();
-            if((host.equals("bilibili.com")||host.endsWith(".bilibili.com"))&&!request.method().equals("GET")&&!request.method().equals("HEAD")){blockedWrites.incrementAndGet();throw new IOException("Account audit is read-only: blocked "+request.method()+" "+request.url().encodedPath());}
+            if((host.equals("bilibili.com")||host.endsWith(".bilibili.com"))&&!request.method().equals("GET")&&!request.method().equals("HEAD")){
+                if(request.url().encodedPath().equals("/x/click-interface/web/heartbeat"))
+                    return new okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("Fixture")
+                            .body(okhttp3.ResponseBody.create(okhttp3.MediaType.parse("application/json"),"{\"code\":0}")).build();
+                blockedWrites.incrementAndGet();throw new IOException("Account audit is read-only: blocked "+request.method()+" "+request.url().encodedPath());
+            }
             return chain.proceed(request);
         }}).build();
         for(String name:new String[]{"client","factory"}){Field f=NetworkClient.class.getDeclaredField(name);f.setAccessible(true);f.set(null,name.equals("client")?client:new okhttp3.OkUrlFactory(client));}
@@ -81,6 +86,65 @@ public final class BlPluginInstrumentation extends Instrumentation {
         View button=findButton(root,title);
         check(button!=null&&button.requestFocusFromTouch(),"Unable to focus "+title);
     });}
+    private void activateButton(String title){onMain(()->{
+        View button=findButton(root,title);
+        check(button!=null&&button.performClick(),"Unable to activate "+title);
+    });}
+    private long filmCards(String title,long start)throws Exception{
+        boolean[] ready={false};
+        while(SystemClock.elapsedRealtime()-start<6000){
+            onMain(()->ready[0]=containsText(root,title));
+            if(ready[0])return SystemClock.elapsedRealtime()-start;
+            SystemClock.sleep(16);
+        }
+        throw new AssertionError("Film page failed to display "+title);
+    }
+    private void filmLatency(Bundle result)throws Exception{
+        long start=SystemClock.elapsedRealtime();
+        activateButton("影视");
+        result.putLong("movieFirstCardsMs",filmCards("电影分类测试 1",start));
+        Object images=field(plugin,"images");
+        Bitmap placeholder=(Bitmap)invoke(images,"asset","default_video.png");
+        boolean[] ready={false};
+        while(SystemClock.elapsedRealtime()-start<6000&&!ready[0]){
+            onMain(()->{
+                try{
+                    GridView grid=(GridView)field(plugin,"grid");
+                    View card=grid==null?null:grid.getChildAt(0);
+                    if(card==null)return;
+                    ImageView image=(ImageView)field(card,"cover");
+                    if(image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable)
+                        ready[0]=!((android.graphics.drawable.BitmapDrawable)image.getDrawable()).getBitmap().sameAs(placeholder);
+                }catch(Exception error){throw new RuntimeException(error);}
+            });
+            if(!ready[0])SystemClock.sleep(16);
+        }
+        check(ready[0],"Film cover never appeared");
+        result.putLong("movieFirstCoverMs",SystemClock.elapsedRealtime()-start);
+        SystemClock.sleep(400);
+        start=SystemClock.elapsedRealtime();
+        activateButton("电视剧");
+        result.putLong("tvFirstCardsMs",filmCards("电视剧分类测试 1",start));
+        start=SystemClock.elapsedRealtime();
+        activateButton("电影");
+        result.putLong("movieReturnMs",filmCards("电影分类测试 1",start));
+        activateButton("电视剧");
+        filmCards("电视剧分类测试 1",SystemClock.elapsedRealtime());
+        GridView grid=(GridView)field(plugin,"grid");
+        onMain(()->{grid.requestFocusFromTouch();grid.setSelection(0);});
+        SystemClock.sleep(1000);
+        start=SystemClock.elapsedRealtime();
+        onMain(()->check(grid.performItemClick(grid.getChildAt(0),0,grid.getItemIdAtPosition(0)),"Cannot open the first series"));
+        result.putLong("focusedEpisodeListMs",filmCards("测试剧集 1",start));
+        key(KeyEvent.KEYCODE_BACK);
+        waitRoute("movies");
+        filmCards("电视剧分类测试 1",SystemClock.elapsedRealtime());
+        Bundle measurement=new Bundle();
+        measurement.putString("stream","BL_FILM "+result+"\n");
+        sendStatus(0,measurement);
+        check(result.getLong("movieReturnMs")<250,"A previously browsed category still waited for the API");
+        check(result.getLong("focusedEpisodeListMs")<250,"A focused series missed the detail warm-up");
+    }
     private void verifyBrowseIcons()throws Exception{
         onMain(()->{try{
             View sidebar=(View)field(plugin,"sidebar");
@@ -256,6 +320,110 @@ public final class BlPluginInstrumentation extends Instrumentation {
             click("追剧");waitRoute("dramaFollows");waitText("追剧测试剧集");
         }finally{onMain(()->{try{invoke(client,"logout");}catch(Exception error){throw new RuntimeException(error);}});}
         click("稍后观看");waitRoute("later");waitText("登录后查看稍后观看");
+    }
+
+    private JSONArray fixtureWatchHistory(boolean clear)throws Exception{
+        okhttp3.Request.Builder request=new okhttp3.Request.Builder().url(UriOrigin(args.getString("source"))+"/__fixture/watch-history");
+        if(clear)request.post(new okhttp3.FormBody.Builder().build());
+        try(okhttp3.Response response=NetworkClient.sharedClient().newCall(request.build()).execute()){
+            check(response.isSuccessful(),"History fixture request failed");
+            String payload=response.body().string();
+            return clear?new JSONArray():new JSONArray(payload);
+        }
+    }
+
+    private void accountContentFixture()throws Exception{
+        fixtureWatchHistory(true);
+        Object api=field(plugin,"api");
+        String host=android.net.Uri.parse(UriOrigin(args.getString("source"))).getHost();
+        @SuppressWarnings("unchecked")
+        java.util.List<okhttp3.Cookie> cookies=(java.util.List<okhttp3.Cookie>)field(api,"cookies");
+        synchronized(api){
+            cookies.add(new okhttp3.Cookie.Builder().domain(host).name("DedeUserID").value("123").build());
+            cookies.add(new okhttp3.Cookie.Builder().domain(host).name("SESSDATA").value("local-fixture").build());
+            cookies.add(new okhttp3.Cookie.Builder().domain(host).name("bili_jct").value("fixture-csrf").build());
+        }
+
+        focusButton("我的");key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("history");settled();
+        focusButton("收藏");key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("favorites");
+        waitText("分页测试收藏夹");
+        GridView folders=(GridView)field(plugin,"grid");
+        boolean[] preview={false};
+        long previewDeadline=SystemClock.elapsedRealtime()+10000;
+        do{
+            onMain(()->{
+                if(folders.getChildCount()<2)return;
+                try{
+                    ImageView cover=(ImageView)field(folders.getChildAt(0),"cover");
+                    ImageView emptyCover=(ImageView)field(folders.getChildAt(1),"cover");
+                    preview[0]=String.valueOf(cover.getTag()).endsWith("favorite=first")
+                            &&String.valueOf(emptyCover.getTag()).endsWith("favorite=empty");
+                }catch(Exception error){throw new RuntimeException(error);}
+            });
+            if(!preview[0])SystemClock.sleep(100);
+        }while(!preview[0]&&SystemClock.elapsedRealtime()<previewDeadline);
+        check(preview[0],"Favorite folder must bind its first video's cover and retain the empty folder's cover");
+        onMain(()->{folders.requestFocusFromTouch();folders.setSelection(1);});
+        key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("favoriteItems");waitText("0/0");settled();
+        key(KeyEvent.KEYCODE_BACK);waitRoute("favorites");
+        firstCard();waitRoute("favoriteItems");
+        waitText("收藏 UP 主");waitText("2.3万");
+        GridView favorites=(GridView)field(plugin,"grid");
+        settled();
+        TextView favoriteProgress=(TextView)field(plugin,"favoriteProgress");
+        check((favorites.getCount()+"/164").contentEquals(favoriteProgress.getText()),"Progress did not use the folder detail's total");
+        onMain(()->check(favoriteProgress.getRight()==((View)favoriteProgress.getParent()).getWidth(),"Progress is not at the right edge of the folder header"));
+        long end=SystemClock.elapsedRealtime()+30000;
+        while(favorites.getCount()<163&&SystemClock.elapsedRealtime()<end){
+            settled();
+            onMain(()->{favorites.requestFocusFromTouch();favorites.setSelection(favorites.getCount()-1);});
+            key(KeyEvent.KEYCODE_DPAD_DOWN);
+        }
+        settled();
+        check(favorites.getCount()==163,"Favorite pagination stopped at "+favorites.getCount());
+        check("163/164".contentEquals(favoriteProgress.getText()),"Progress must count only loaded video cards");
+        Object folder=field(plugin,"route");
+        check(((Number)field(folder,"page")).intValue()==10&&!Boolean.TRUE.equals(field(folder,"more")),"Favorites did not stop at the server's final page");
+        firstCard();waitRoute("detail");key(KeyEvent.KEYCODE_BACK);waitRoute("favoriteItems");
+        check(((GridView)field(plugin,"grid")).getCount()==163,"Back lost loaded favorite pages");
+        waitText("163/164");
+
+        focusButton("动态");key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("dynamic");waitText("动态 UP 主");waitText("4.2万");
+        GridView feed=(GridView)field(plugin,"grid");
+        onMain(()->{feed.requestFocusFromTouch();feed.setSelection(feed.getCount()-1);});
+        key(KeyEvent.KEYCODE_DPAD_DOWN);
+        end=SystemClock.elapsedRealtime()+10000;
+        while(feed.getCount()<6&&SystemClock.elapsedRealtime()<end)SystemClock.sleep(100);
+        check(feed.getCount()==6,"Dynamic feed did not follow the response offset");
+
+        focusButton("首页");key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("home");waitItems();firstCard();waitRoute("detail");
+        waitText("播放");focusButton("播放");key(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitRoute("player");waitPlaying(null);
+        SystemClock.sleep(2500);
+        JSONArray started=fixtureWatchHistory(false);
+        check(started.length()==1&&started.getJSONObject(0).getLong("cid")==2000,"Playback start did not send history");
+        closePlayback();waitRoute("detail");
+        end=SystemClock.elapsedRealtime()+10000;
+        long progress=-1;
+        while(SystemClock.elapsedRealtime()<end){
+            JSONObject entry=fixtureWatchHistory(false).optJSONObject(0);
+            if(entry!=null&&entry.optInt("type")==3&&(progress=entry.optLong("played_time"))>0)break;
+            SystemClock.sleep(100);
+        }
+        check(progress>0,"Playback exit did not report progress in seconds");
+        focusButton("我的");key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("favorites");
+        focusButton("历史");key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("history");waitText("BL 原生兼容测试 01");
+        waitText("12.3万");waitText("6.8万");
+        onMain(()->{
+            try{
+                GridView history=(GridView)field(plugin,"grid");
+                check(history.getChildCount()>=4,"History fixture cards are not visible");
+                TextView zero=(TextView)field(history.getChildAt(1),"views");
+                TextView unavailable=(TextView)field(history.getChildAt(3),"views");
+                check(zero.getVisibility()==View.VISIBLE&&"0".contentEquals(zero.getText()),"A reported zero count must remain visible");
+                check(unavailable.getVisibility()==View.GONE,"An unavailable video must not display a made-up zero count");
+            }catch(Exception error){throw new RuntimeException(error);}
+        });
     }
     private void reopenWithSavedSettings()throws Exception{
         Object previous=plugin;
@@ -634,9 +802,26 @@ public final class BlPluginInstrumentation extends Instrumentation {
         check(findButton(root,"底部进度条")==null,"Always-visible progress bar remains");
         ImageView button=(ImageView)findButton(root,"播放顺序");
         Bitmap sequence=((android.graphics.drawable.BitmapDrawable)button.getDrawable()).getBitmap();
-        click("播放顺序");option("单集循环");
-        Bitmap repeat=((android.graphics.drawable.BitmapDrawable)button.getDrawable()).getBitmap();
-        check(!sequence.sameAs(repeat),"Repeat one shows the sequence icon");
+        java.util.List<Bitmap> glyphs=new java.util.ArrayList<>();
+        glyphs.add(sequence);
+        for(String order:new String[]{"倒序播放","随机播放","播完停止","单集循环"}){
+            click("播放顺序");
+            onMain(()->{
+                try{
+                    ListView list=findList((View)field(plugin,"modal"));
+                    check(list!=null&&list.getCount()==5,"Missing play-order options");
+                    for(int i=0;i<list.getCount();i++){
+                        ViewGroup row=(ViewGroup)list.getAdapter().getView(i,null,list);
+                        check(row.getChildAt(0) instanceof ImageView
+                                &&((ImageView)row.getChildAt(0)).getDrawable()!=null,"Missing play-order row icon");
+                    }
+                }catch(Exception e){throw new RuntimeException(e);}
+            });
+            option(order);
+            Bitmap icon=((android.graphics.drawable.BitmapDrawable)button.getDrawable()).getBitmap();
+            for(Bitmap previous:glyphs)check(!icon.sameAs(previous),"Duplicate play-order icon: "+order);
+            glyphs.add(icon);
+        }
         long cid=((Number)field(plugin,"cid")).longValue();
         finishVideoPart(player);
         Object looped=waitPlaying(engine);
@@ -660,7 +845,56 @@ public final class BlPluginInstrumentation extends Instrumentation {
         check(nextPlayer!=player&&expected.equals(((JSONObject)field(plugin,"video")).optString("bvid")),
                 "Sequential playback did not open the next video in the original list");
         waitAfterSeek(nextPlayer,nextVideo,0,8000,0);
-        result.putString("playbackOrder","repeat one, remaining part, next video "+expected);
+        result.putString("playbackOrder","five distinct icons, repeat one, remaining part, next video "+expected);
+    }
+
+    private void playbackAccessNotices()throws Exception{
+        JSONObject content=new JSONObject().put("bvid","BV1xx411c7mD").put("title","播放权限测试")
+                .put("pages",new JSONArray().put(new JSONObject().put("cid",2000)));
+        try{
+            armFault("login_required");
+            onMain(()->{
+                try{invoke(plugin,"startVideo",content,0,0L);}
+                catch(Exception e){throw new RuntimeException(e);}
+            });
+            waitRoute("player");waitText("登录后才能观看");
+            check(field(field(plugin,"player"),"engine")==null,"A login gate opened the decoder");
+            option("扫码登录");waitRoute("login");waitText("等待扫码");
+            armFault("member_preview");
+            onMain(()->{
+                try{invoke(plugin,"startVideo",content,0,826152L);}
+                catch(Exception e){throw new RuntimeException(e);}
+            });
+            waitRoute("player");waitText("观看正片需要哔哩哔哩大会员");
+            check(field(field(plugin,"player"),"engine")==null,"Preview played before confirmation");
+            option("播放试看");
+            waitPlaying(null);
+            check(playbackPosition(field(plugin,"player"))<5000,"Preview did not start at the beginning");
+        }finally{armFault("");}
+    }
+
+    private void audioRemote(Bundle result)throws Exception{
+        String url=UriOrigin(args.getString("source")).replace(":39627",":39626").replace("https://","http://")+"/audio-only.m4a";
+        onMain(()->{
+            try{
+                ChannelCatalog.Group current=ChannelCatalog.GROUPS[0];
+                Channel next=new Channel("2","相邻频道","",url,null,null);
+                ChannelCatalog.GROUPS=new ChannelCatalog.Group[]{new ChannelCatalog.Group("视频",ChannelCatalog.SOURCE_CUSTOM,
+                        new Channel[]{current.channels[0],next})};
+                invoke(field(plugin,"host"),"playVod",url,null,"音乐遥控测试",false);
+            }catch(Exception e){throw new RuntimeException(e);}
+        });
+        long limit=SystemClock.elapsedRealtime()+20000;
+        while(SystemClock.elapsedRealtime()<limit&&!Boolean.TRUE.equals(field(activity,"audioOnlyPlayback")))SystemClock.sleep(100);
+        check(runtime.playingVod()&&Boolean.TRUE.equals(field(activity,"audioOnlyPlayback")),"Plugin audio did not prepare");
+        Object request=field(activity,"playRequestId");
+        for(int direction:new int[]{KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN}){
+            key(direction);
+            check(runtime.playingVod()&&plugin==field(runtime,"plugin"),"Direction key exited the audio plugin: "+direction);
+            check(request.equals(field(activity,"playRequestId"))&&Integer.valueOf(0).equals(field(activity,"currentChannelIndex")),
+                    "Direction key retuned the channel during plugin audio: "+direction);
+        }
+        result.putString("stream","PASS: plugin audio prepared; DPAD_UP and DPAD_DOWN preserved the plugin, request and channel");
     }
 
     private void focusedPlayback(String bvid,Bundle result)throws Exception{
@@ -823,6 +1057,84 @@ public final class BlPluginInstrumentation extends Instrumentation {
         }
     }
     private long animationFrames(final Object dm){final long[] value={0};onMain(new Runnable(){public void run(){try{value[0]=((Number)field(dm,"animationFrames")).longValue();}catch(Exception e){throw new RuntimeException(e);}}});return value[0];}
+    private void danmakuMotion(Object player,Bundle result)throws Exception{
+        View dm=(View)field(player,"danmaku");
+        Field time=dm.getClass().getDeclaredField("previous");
+        Field lines=dm.getClass().getDeclaredField("lines");
+        Field visible=dm.getClass().getDeclaredField("visible");
+        for(Field f:new Field[]{time,lines,visible})f.setAccessible(true);
+        java.util.List<Long> gaps=new java.util.ArrayList<>();
+        int[] segmentUpdates={0,0}, longestGap={0};
+        ViewTreeObserver.OnDrawListener listener=new ViewTreeObserver.OnDrawListener(){
+            long lastTime,lastPosition=-1;
+            Object previousBatch;
+            java.util.List<?> previousVisible=java.util.Collections.emptyList();
+            public void onDraw(){
+                try{
+                    Object batch=lines.get(dm);
+                    java.util.List<?> shown=(java.util.List<?>)visible.get(dm);
+                    if(batch!=previousBatch){
+                        if(previousBatch!=null&&!previousVisible.isEmpty()){
+                            segmentUpdates[0]++;
+                            for(Object message:previousVisible)if(shown.contains(message)){segmentUpdates[1]++;break;}
+                        }
+                        previousBatch=batch;
+                    }
+                    long position=time.getLong(dm),now=SystemClock.uptimeMillis();
+                    if(position>lastPosition&&position>=0){
+                        if(lastTime!=0&&!shown.isEmpty()){
+                            long gap=now-lastTime;
+                            gaps.add(gap);
+                            longestGap[0]=Math.max(longestGap[0],(int)gap);
+                        }
+                        lastTime=now;lastPosition=position;
+                    }
+                    if(!shown.isEmpty())previousVisible=new java.util.ArrayList<>(shown);
+                }catch(IllegalAccessException e){throw new RuntimeException(e);}
+            }
+        };
+        onMain(()->dm.getViewTreeObserver().addOnDrawListener(listener));
+        try{SystemClock.sleep(15000);}
+        finally{onMain(()->dm.getViewTreeObserver().removeOnDrawListener(listener));}
+        check(gaps.size()>360&&segmentUpdates[0]>0,"Dense fixture did not reach a segment boundary");
+        java.util.Collections.sort(gaps);
+        long p95=gaps.get(gaps.size()*95/100);
+        result.putInt("frames",gaps.size());
+        result.putLong("frameP95Ms",p95);
+        result.putInt("maxGapMs",longestGap[0]);
+        result.putInt("segmentUpdates",segmentUpdates[0]);
+        result.putInt("continuousSegmentUpdates",segmentUpdates[1]);
+        check(segmentUpdates[0]==segmentUpdates[1],"Visible comments were rebuilt during a segment fetch: "+result);
+        check(p95<=34,"Dense danmaku frame interval p95 exceeded two refreshes: "+result);
+    }
+    private void measureDanmakuFrames(Object player,Bundle result)throws Exception{
+        if(Build.VERSION.SDK_INT<16)return;
+        View dm=(View)field(player,"danmaku");
+        Field position=dm.getClass().getDeclaredField("previous");
+        position.setAccessible(true);
+        java.util.List<Long> gaps=new java.util.ArrayList<>();
+        ViewTreeObserver.OnDrawListener listener=new ViewTreeObserver.OnDrawListener(){
+            long lastTime,lastPosition=-1;
+            public void onDraw(){
+                try{
+                    long current=position.getLong(dm);
+                    if(current<=lastPosition)return;
+                    long now=SystemClock.uptimeMillis();
+                    if(lastTime!=0)gaps.add(now-lastTime);
+                    lastTime=now;lastPosition=current;
+                }catch(IllegalAccessException e){throw new RuntimeException(e);}
+            }
+        };
+        onMain(()->dm.getViewTreeObserver().addOnDrawListener(listener));
+        try{SystemClock.sleep(2200);}
+        finally{onMain(()->dm.getViewTreeObserver().removeOnDrawListener(listener));}
+        check(gaps.size()>=85,"Danmaku render rate below 38 fps: "+gaps.size()+" frames across 2.2s");
+        java.util.Collections.sort(gaps);
+        long p95=gaps.get(gaps.size()*95/100);
+        result.putInt("danmakuRenderedIntervals",gaps.size());
+        result.putLong("danmakuFrameP95Ms",p95);
+        check(p95<=34,"Danmaku frame interval p95 exceeded two 60 Hz refreshes: "+p95+"ms");
+    }
     private void tapPlayer(View player){int[] origin=new int[2];player.getLocationOnScreen(origin);float x=origin[0]+player.getWidth()*.55f,y=origin[1]+player.getHeight()*.3f;long now=SystemClock.uptimeMillis();MotionEvent down=MotionEvent.obtain(now,now,0,x,y,0),up=MotionEvent.obtain(now,now+40,1,x,y,0);sendPointerSync(down);SystemClock.sleep(40);sendPointerSync(up);down.recycle();up.recycle();SystemClock.sleep(120);}
     private void interactionScenarios(final Object player,Bundle result)throws Exception{
         final Object dm=field(player,"danmaku");long end=SystemClock.elapsedRealtime()+10000;
@@ -977,6 +1289,31 @@ public final class BlPluginInstrumentation extends Instrumentation {
         try(FileOutputStream out=new FileOutputStream(new File(activity.getExternalFilesDir(null),"bl-account-audit.json"))){out.write(report.toString(2).getBytes("UTF-8"));}
         result.putString("stream",(accountFailures==0?"PASS:":"AUDIT COMPLETED:")+" read-only logged-in audit; checks="+accountChecks.length()+" failures="+accountFailures+" restricted="+accountRestricted+" skipped="+accountSkipped+" accountWriteAttempts="+blockedWrites.get());
     }
+    private void guestSearch()throws Exception{
+        check(!Boolean.TRUE.equals(invoke(field(plugin,"api"),"signedIn")),"Guest search acquired a login session");
+        click("搜索");waitRoute("search");
+        onMain(()->findEdit(root).setText("BL test"));
+        click("搜索");waitRoute("results");waitItems();
+        check(((java.util.List<?>)field(plugin,"items")).size()==12,"Anonymous API search did not show the fixture results");
+        for(String query:new String[]{"访客验证 & 测试","访客登录限制"}){
+            key(KeyEvent.KEYCODE_BACK);waitRoute("search");
+            onMain(()->findEdit(root).setText(query));
+            click("搜索");waitRoute("results");waitText("可使用网页搜索");
+            check(field(plugin,"modal")==null,"Search access failure opened a login modal");
+            IntentFilter filter=new IntentFilter(Intent.ACTION_VIEW);
+            filter.addCategory(Intent.CATEGORY_BROWSABLE);
+            filter.addDataScheme("https");
+            filter.addDataAuthority("search.bilibili.com",null);
+            filter.addDataPath("/all",PatternMatcher.PATTERN_LITERAL);
+            ActivityMonitor browser=addMonitor(filter,null,true);
+            try{
+                focusButton("网页搜索");key(KeyEvent.KEYCODE_DPAD_CENTER);
+                check(browser.getHits()==1,"Search did not hand off to the official browser URL");
+                waitRoute("results");
+            }finally{removeMonitor(browser);}
+        }
+    }
+
     public void onStart(){Bundle result=new Bundle();int code=0;long start=SystemClock.elapsedRealtime();
         try{
             Bundle processInfo=new Bundle();processInfo.putString("stream","BL_TEST_PID="+android.os.Process.myPid()+"\n");sendStatus(0,processInfo);
@@ -990,16 +1327,34 @@ public final class BlPluginInstrumentation extends Instrumentation {
                 for(String name:new String[]{"currentGroupIndex","currentChannelIndex","currentSourceIndex"}){Field f=MainActivity.class.getDeclaredField(name);f.setAccessible(true);f.setInt(activity,0);}Method launch=MainActivity.class.getDeclaredMethod("startChannel",int.class);launch.setAccessible(true);launch.invoke(activity,0);
             }catch(Exception e){throw new RuntimeException(e);}}});
             String testVideo=args.getString("video");
-            runtime=(JarChannelRuntime)field(activity,"jarChannelRuntime");end=SystemClock.elapsedRealtime()+60000;while(SystemClock.elapsedRealtime()<end){plugin=field(runtime,"plugin");if(plugin!=null)break;SystemClock.sleep(100);}check(plugin!=null,"JAR plugin did not load");root=(View)field(runtime,"view");if(!account&&testVideo==null)waitItems();
+            SharedPreferences expectedPrefs=getTargetContext().getSharedPreferences(account?"ntv-bl":"ntv-bl-instrumentation",0);
+            runtime=(JarChannelRuntime)field(activity,"jarChannelRuntime");
+            end=SystemClock.elapsedRealtime()+60000;
+            while(SystemClock.elapsedRealtime()<end){
+                Object candidate=field(runtime,"plugin");
+                if(candidate!=null&&field(field(candidate,"api"),"prefs")==expectedPrefs){
+                    plugin=candidate;
+                    break;
+                }
+                SystemClock.sleep(100);
+            }
+            check(plugin!=null,"Requested BL JAR did not load into its preference namespace");
+            root=(View)field(runtime,"view");if(!account&&testVideo==null)waitItems();
             end=SystemClock.elapsedRealtime()+20000;while((root.getWidth()==0||root.getHeight()==0||!root.isShown()||!root.hasWindowFocus())&&SystemClock.elapsedRealtime()<end)SystemClock.sleep(100);check(root.getWidth()>0&&root.getHeight()>0&&root.isShown()&&root.hasWindowFocus(),"Native root did not become visible/focused");SystemClock.sleep(600);
             check(field(runtime,"browser")==null,"Native channel created a WebView");check(field(field(plugin,"api"),"client")==NetworkClient.sharedClient(),"Plugin did not reuse host OkHttp");check(field(field(plugin,"api"),"prefs")==getTargetContext().getSharedPreferences(account?"ntv-bl":"ntv-bl-instrumentation",0),"Wrong account/preferences namespace");
             if(account){accountScenarios(result);code=-1;return;}
+            if("true".equals(args.getString("audioRemote"))){audioRemote(result);code=-1;return;}
+            if("true".equals(args.getString("accessNotices"))){playbackAccessNotices();result.putString("stream","PASS: login and QR, member-only notice, optional trial playback");code=-1;return;}
+            if("true".equals(args.getString("filmLatency"))){filmLatency(result);result.putString("stream","PASS: "+result);code=-1;return;}
+            if("true".equals(args.getString("accountContent"))){accountContentFixture();result.putString("stream","PASS: first-video folder cover, right-aligned favorite progress (163/164), 10 favorite pages and metadata, dynamic cursor, history heartbeat and BV/AV statistics");code=-1;return;}
+            if("true".equals(args.getString("guestSearch"))){guestSearch();result.putString("stream","PASS: signed-out results, search voucher and -101 without login modal, remote official browser handoff");code=-1;return;}
             if(testVideo!=null){try{focusedPlayback(testVideo,result);}finally{publicPlaybackDiagnostics();}code=-1;return;}
             screenshot("bl-home.png");
             if("true".equals(args.getString("errors"))){errorScenarios();result.putString("stream","PASS: HTTP 503, malformed JSON, business -352, failing CDN 403, native error-details UI/copy/BACK, recovery and credential redaction");code=-1;return;}
             boolean seekTest="true".equals(args.getString("seek")),vodTest="true".equals(args.getString("vod")),orderTest="true".equals(args.getString("order")),hiresTest="true".equals(args.getString("hires")),cacheTest="true".equals(args.getString("cache"));
             boolean integrationTest="true".equals(args.getString("playbackIntegration")),dolbyTest="true".equals(args.getString("dolbyDirect"));
-            if(!"true".equals(args.getString("real"))&&!seekTest&&!vodTest&&!orderTest&&!hiresTest&&!cacheTest&&!integrationTest&&!dolbyTest){verifyBrowseIcons();browseNavigation();result.putString("icons","BBLL rail/card resources; no rail heading; measured 16:9 cover");}
+            boolean motionTest="true".equals(args.getString("danmakuMotion"));
+            if(!"true".equals(args.getString("real"))&&!seekTest&&!vodTest&&!orderTest&&!hiresTest&&!cacheTest&&!integrationTest&&!dolbyTest&&!motionTest){verifyBrowseIcons();browseNavigation();result.putString("icons","BBLL rail/card resources; no rail heading; measured 16:9 cover");}
             result.putLong("firstCardsMs",SystemClock.elapsedRealtime()-start);result.putInt("sdk",Build.VERSION.SDK_INT);result.putString("mode","true".equals(args.getString("smoke"))?"smoke":"full");
             Bundle focusStatus=new Bundle();View initialFocus=root.findFocus();focusStatus.putString("stream","BL_FOCUS "+(initialFocus==null?"null":initialFocus.getClass().getName()+":"+initialFocus.getContentDescription())+"\n");sendStatus(0,focusStatus);
             key(KeyEvent.KEYCODE_DPAD_RIGHT);key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("detail");
@@ -1008,6 +1363,7 @@ public final class BlPluginInstrumentation extends Instrumentation {
             end=SystemClock.elapsedRealtime()+30000;Object player=null;while(SystemClock.elapsedRealtime()<end){player=field(plugin,"player");if(player!=null&&"playing".equals(field(player,"state")))break;SystemClock.sleep(100);}check(player!=null&&"playing".equals(field(player,"state")),"Player did not prepare");
             final Object runningPlayer=player;Method position=player.getClass().getDeclaredMethod("position");position.setAccessible(true);SystemClock.sleep(1500);long p1=((Number)position.invoke(player)).longValue();SystemClock.sleep(800);long p2=((Number)position.invoke(player)).longValue();check(p2>p1,"Playback clock did not advance");
             Object engine=field(player,"engine");result.putString("engine",engine.getClass().getName());result.putLong("playbackMs",p2);
+            if(motionTest){danmakuMotion(player,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(seekTest){seekPlayback(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(vodTest){vodPlayback(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(orderTest){playbackOrder(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}
@@ -1015,7 +1371,7 @@ public final class BlPluginInstrumentation extends Instrumentation {
             if(cacheTest){playbackCache(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(integrationTest){sharedPlaybackIntegration(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(dolbyTest){try{dolbyDirectPlayback(player,engine,result);}finally{publicPlaybackDiagnostics();}result.putString("stream","PASS: "+result);code=-1;return;}
-            if("true".equals(args.getString("interactions"))){interactionScenarios(player,result);result.putString("stream","PASS: touch/remote player interaction, existing danmaku continuity, transient playback recovery and main-thread responsiveness; "+result.toString());code=-1;return;}
+            if("true".equals(args.getString("interactions"))){measureDanmakuFrames(player,result);interactionScenarios(player,result);result.putString("stream","PASS: touch/remote player interaction, existing danmaku continuity, transient playback recovery and main-thread responsiveness; "+result.toString());code=-1;return;}
             int soak=0;try{soak=Integer.parseInt(args.getString("soakSeconds","0"));}catch(NumberFormatException ignored){}long soakEnd=SystemClock.elapsedRealtime()+Math.min(600,Math.max(0,soak))*1000L;
             while(SystemClock.elapsedRealtime()<soakEnd){SystemClock.sleep(2000);check("playing".equals(field(player,"state")),"Playback stopped during sustained test: "+field(player,"state"));long at=((Number)position.invoke(player)).longValue();check(at>p2,"Playback clock stalled during sustained test");p2=at;Bundle sample=new Bundle();sample.putString("stream","BL_SOAK positionMs="+at+" javaUsed="+(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())+" nativeUsed="+Debug.getNativeHeapAllocatedSize()+"\n");sendStatus(0,sample);}
             if("true".equals(args.getString("dashResume")))dashResume(engine,result);
@@ -1084,7 +1440,7 @@ public final class BlPluginInstrumentation extends Instrumentation {
                 screenshot("bl-search-keyboard.png");
             }
             onMain(new Runnable(){public void run(){EditText input=findEdit(root);check(input!=null,"Search input missing");input.setText("true".equals(args.getString("real"))?"哔哩哔哩":"BL test");}});click("搜索");waitRoute("results");
-            try{waitItems();result.putString("search","cards");}catch(AssertionError noCards){if(!"true".equals(args.getString("real")))throw noCards;if(containsText(root,"要求验证"))result.putString("search","site_verification_required");else if(containsText(root,"暂无内容"))result.putString("search","no_public_results");else throw noCards;}screenshot("bl-search.png");
+            try{waitItems();result.putString("search","cards");}catch(AssertionError noCards){if(!"true".equals(args.getString("real")))throw noCards;if(containsText(root,"可使用网页搜索"))result.putString("search","browser_fallback_available");else if(containsText(root,"暂无内容"))result.putString("search","no_public_results");else throw noCards;}screenshot("bl-search.png");
             if(!"true".equals(args.getString("real"))){
                 click("直播");waitText("直播搜索结果");key(KeyEvent.KEYCODE_BACK);waitRoute("search");
                 click("最近搜索");

@@ -10,7 +10,9 @@ p.add_argument('--premium-dash',action='store_true',help='Exercise 8K, Dolby and
 p.add_argument('--dash-resume',action='store_true',help='Check that DASH recovers across byte ranges and audio representations')
 p.add_argument('--seek',action='store_true',help='Check that playback advances after dragging and rewinding')
 p.add_argument('--vod',action='store_true',help='Check video URL refresh, portrait layout and saved progress using a portrait DASH fixture')
-p.add_argument('--order',action='store_true',help='Check the repeat-one icon, looping, and sequential playback of the next video')
+p.add_argument('--order',action='store_true',help='Check the five play-order icons, looping and sequential playback')
+p.add_argument('--access-notices',action='store_true',help='Check the login prompt and member preview against the local playurl fixture')
+p.add_argument('--audio-remote',action='store_true',help='Check remote direction keys during host plugin audio playback')
 p.add_argument('--hires',action='store_true',help='Exercise repeated Hi-Res track switches and verify decoded audio output')
 p.add_argument('--cache',action='store_true',help='Check disk reuse and cleanup, using a high-bitrate fixture for the DASH cache limits')
 p.add_argument('--playback-integration',action='store_true',help='Check the shared HUD, web stats, media traffic and fresh video surfaces')
@@ -25,13 +27,18 @@ p.add_argument('--skip-host-install',action='store_true',help='Keep the installe
 p.add_argument('--embedded-runner',action='store_true',help='Runner is temporarily embedded in the explicitly selected host APK')
 p.add_argument('--errors',action='store_true',help='Inject HTTP/business/JSON/media faults and exercise the diagnostics UI')
 p.add_argument('--interactions',action='store_true',help='Exercise real player taps, overlays, remote focus and transient playback recovery')
+p.add_argument('--danmaku-motion',action='store_true',help='Measure drawn frame cadence and preserve moving comments across a segment fetch')
+p.add_argument('--film-latency',action='store_true',help='Measure film tabs, cover loading and episode list latency')
 p.add_argument('--account-audit',action='store_true',help='Read-only audit using the existing production login; never clears production preferences')
+p.add_argument('--account-content',action='store_true',help='Check favorites, dynamic feed and history via a synthetic signed-in fixture')
+p.add_argument('--guest-search',action='store_true',help='Check guest search results and browser handoff when the API restricts search')
 p.add_argument('--local-jar',type=pathlib.Path,help='Seed the hash-checked plugin cache from a local development JAR through instrumentation')
 p.add_argument('--account-probe',action='store_true',help='Limit the read-only account audit to endpoint parameter diagnosis')
 p.add_argument('--soak-seconds',type=int,default=0,help='Additional initial playback observation (fixture video is 40 seconds)')
 p.add_argument('--run-label',default='',help='Optional output suffix to preserve separate regression rounds')
 a=p.parse_args();root=pathlib.Path(__file__).resolve().parents[3];adb=[a.adb,'-s',a.serial]
 if a.account_audit and (not a.real or not a.jar_url or a.errors):p.error('--account-audit requires --real --jar-url and cannot inject faults')
+if a.account_content and (a.real or a.account_audit):p.error('--account-content requires the local fixture')
 if a.premium_dash and (not a.dash or a.real or a.system):p.error('--premium-dash requires local fixtures and --dash')
 if a.dash_resume and (not a.dash or a.real or a.system):p.error('--dash-resume requires local fixtures and --dash')
 if a.vod and (not a.dash or a.real or a.system):p.error('--vod requires a local portrait fixture and --dash')
@@ -75,7 +82,13 @@ if a.video:command+=' -e video '+shlex.quote(a.video)
 if a.smoke:command+=' -e smoke true'
 if a.errors:command+=' -e errors true'
 if a.interactions:command+=' -e interactions true'
+if a.danmaku_motion:command+=' -e danmakuMotion true'
+if a.film_latency:command+=' -e filmLatency true'
+if a.access_notices:command+=' -e accessNotices true'
+if a.audio_remote:command+=' -e audioRemote true'
 if a.account_audit:command+=' -e accountAudit true'
+if a.account_content:command+=' -e accountContent true'
+if a.guest_search:command+=' -e guestSearch true'
 if a.account_probe:command+=' -e accountProbe true'
 if a.soak_seconds:command+=' -e soakSeconds '+str(a.soak_seconds)
 command+=' '+a.package+('' if a.embedded_runner else '.test')+'/xiao.bu.tv.BlPluginInstrumentation'
@@ -119,7 +132,7 @@ if a.account_audit and not a.account_probe:subprocess.run(adb+['pull','/sdcard/A
 images=(['bl-account-player.png','bl-account-settings.png'] if a.account_audit else ['bl-interactions.png'] if a.interactions else ['bl-http-error.png','bl-media-error.png'] if a.errors else ['bl-home.png','bl-search.png','bl-history.png','bl-login.png','bl-settings.png','bl-live.png']+([] if a.real or a.smoke else ['bl-episodes.png','bl-danmaku-settings.png','bl-controls.png'])) if 'PASS:' in text or a.account_audit else ['bl-error.png']
 if 'browseUi=' in text:images+=['bl-search-keyboard.png','bl-browse-settings.png','bl-theme-pink.png','bl-theme-classic.png','bl-mine.png']
 if a.video:images=['bl-focused-player.png'] if 'PASS:' in text else ['bl-error.png']
-if (a.seek and not a.video or a.vod or a.order or a.hires or a.cache or a.playback_integration or a.dolby_direct) and 'PASS:' in text:images=[]
+if (a.seek and not a.video or a.vod or a.order or a.hires or a.cache or a.playback_integration or a.dolby_direct or a.account_content or a.guest_search) and 'PASS:' in text:images=[]
 if 'playerUi=' in text:images+=['bl-player-overlay.png','bl-player-related.png']
 if a.account_probe:images=[]
 for name in images:subprocess.run(adb+['pull','/sdcard/Android/data/'+a.package+'/files/'+name,str(out/name)])

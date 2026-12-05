@@ -40,7 +40,7 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService releases=Executors.newSingleThreadExecutor();
     private final Map<String,ImageButton> icons=new HashMap<>();
-    private Bitmap singleRepeatIcon;
+    private BlPlayOrder displayedOrder;
     volatile String state="idle";
     private final Runnable prepareTimeout=new Runnable(){public void run(){if(!closed&&engine!=null&&!prepared&&state.equals("preparing")){showFailure("播放器准备超时",new java.net.SocketTimeoutException("30 秒内未完成播放器准备"),"请切换线路或画质");releaseEngine();}}};
     private final Runnable hideHint=new Runnable(){public void run(){hint.setVisibility(GONE);}};
@@ -125,24 +125,11 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
         refreshOrderIcon();
     }
     void refreshOrderIcon(){
+        BlPlayOrder mode=BlPlayOrder.fromPreference(prefs.getString("play_order","顺序播放"));
+        if(mode==displayedOrder)return;
+        displayedOrder=mode;
         ImageButton order=icons.get("播放顺序");
-        if(!prefs.getString("play_order","顺序播放").equals("单集循环")){
-            images.icon(order,"icon_order_all_play");
-            return;
-        }
-        if(singleRepeatIcon==null){
-            Bitmap arrows=images.asset("icon_order_all_play.png");
-            if(arrows==null)return;
-            singleRepeatIcon=arrows.copy(Bitmap.Config.ARGB_8888,true);
-            Canvas canvas=new Canvas(singleRepeatIcon);
-            Paint number=new Paint(Paint.ANTI_ALIAS_FLAG);
-            number.setColor(Color.WHITE);
-            number.setTypeface(Typeface.DEFAULT_BOLD);
-            number.setTextSize(canvas.getHeight()*.38f);
-            number.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText("1",canvas.getWidth()/2f,(canvas.getHeight()-number.ascent()-number.descent())/2f,number);
-        }
-        order.setImageBitmap(singleRepeatIcon);
+        order.setImageDrawable(mode.icon(ui,Color.WHITE));
     }
     List<String> lines(){ArrayList<String> result=new ArrayList<>();JSONObject item=streams.optJSONObject(segment);if(item==null)return result;result.add(item.optString("url"));JSONArray backups=BlApi.array(item,"backup_url");for(int i=0;i<Math.min(8,backups.length());i++){String url=backups.optString(i);if(!url.isEmpty()&&!result.contains(url))result.add(url);}return result;}
     void line(int index){List<String> urls=lines();if(index<0||index>=urls.size())return;lineIndex=index;seekWhenReady=live?0:Math.max(0,position()-segmentStart);position=segmentStart+seekWhenReady;source=urls.get(index);start();}
@@ -158,7 +145,8 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
     public long position(){if(engine!=null&&prepared)try{return segmentStart+engine.getCurrentPosition();}catch(Exception ignored){}return position;}
     long resumePosition(){return state.equals("completed")?0:prepared?position():-1;}
     public boolean running(){if(engine==null||!prepared||!active||closed)return false;try{return engine.isPlaying();}catch(Exception e){return false;}}
-    void seekTo(long target){if(streams.length()==0||live&&segment>=0)return;long total=duration();if(total>0)target=Math.min(target,total-1);target=Math.max(0,target);int index=0;long start=0;for(int i=0;i<streams.length()-1;i++){long length=streams.optJSONObject(i).optLong("length");if(length<=0||target<start+length)break;start+=length;index++;}position=target;if(index==segment&&engine!=null&&prepared){try{engine.seekTo(target-start);danmaku.start();}catch(Exception ignored){}return;}segment=index;segmentStart=start;seekWhenReady=target-start;JSONObject item=streams.optJSONObject(index);source=item.optString("url");audio=item.optString("bl_audio");format=item.optString("bl_codec",audio.isEmpty()?"MP4/FLV":"DASH");start();}
+    public float playbackRate(){return systemPlayer&&!(engine instanceof BlDashPlayer)?1:playbackSpeed;}
+    void seekTo(long target){if(streams.length()==0||live&&segment>=0)return;long total=duration();if(total>0)target=Math.min(target,total-1);target=Math.max(0,target);int index=0;long start=0;for(int i=0;i<streams.length()-1;i++){long length=streams.optJSONObject(i).optLong("length");if(length<=0||target<start+length)break;start+=length;index++;}position=target;if(index==segment&&engine!=null&&prepared){try{engine.seekTo(target-start);danmaku.resync();}catch(Exception ignored){}return;}segment=index;segmentStart=start;seekWhenReady=target-start;JSONObject item=streams.optJSONObject(index);source=item.optString("url");audio=item.optString("bl_audio");format=item.optString("bl_codec",audio.isEmpty()?"MP4/FLV":"DASH");start();}
     private void addVideoSurface(){
         surface=new SurfaceView(ui.context);
         surface.setZOrderMediaOverlay(true);
@@ -168,7 +156,8 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
     }
     private void start(){
         if(closed||source.isEmpty())return;
-        releaseEngine();mediaBytes=new AtomicLong();state="preparing";status.setText("正在加载…");status.setVisibility(VISIBLE);
+        releaseEngine();danmaku.resync();mediaBytes=new AtomicLong();state="preparing";
+        updateStatus("正在加载…",null);
         if(surfaceUsed){
             // Detach the producer's previous buffer queue before attaching another decoder.
             surface.getHolder().removeCallback(this);
@@ -213,6 +202,7 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
                 fit();
             });
             p.setOnBufferingUpdateListener(new IMediaPlayer.OnBufferingUpdateListener(){public void onBufferingUpdate(IMediaPlayer mp,int percent){if(engine==mp)buffered=percent;}});
+            if(!live)p.setOnSeekCompleteListener(mp->{if(engine==mp)danmaku.resync();});
             p.setOnCompletionListener(new IMediaPlayer.OnCompletionListener(){public void onCompletion(IMediaPlayer mp){if(engine!=mp||closed)return;if(segment+1<streams.length()){segmentStart+=streams.optJSONObject(segment).optLong("length");segment++;JSONObject item=streams.optJSONObject(segment);source=item.optString("url");audio=item.optString("bl_audio");seekWhenReady=0;start();}else{state="completed";actions.complete();}}});
             p.setOnErrorListener(this::engineError);
             p.setDataSource(p instanceof BlDashPlayer?source:proxy.url(source,transportSession,diskBuffer,mediaBytes));p.prepareAsync();main.removeCallbacks(prepareTimeout);main.postDelayed(prepareTimeout,30000);
@@ -309,7 +299,19 @@ final class BlPlayer extends FrameLayout implements SurfaceHolder.Callback,BlDan
         streams=new JSONArray();
         source="";
         state="loading";
-        status.setText(message);status.setVisibility(VISIBLE);
+        updateStatus(message,null);
+    }
+    void showAccessNotice(String message,Runnable choices){
+        recovering(message);
+        state="error";
+        updateStatus(message,choices);
+    }
+    private void updateStatus(String message,Runnable action){
+        status.setText(message);
+        status.setOnClickListener(action==null?null:v->action.run());
+        status.setClickable(action!=null);
+        status.setFocusable(action!=null);
+        status.setVisibility(VISIBLE);
     }
     private void fit(){
         if(width<=0||height<=0||getWidth()<=0||getHeight()<=0)return;
