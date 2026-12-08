@@ -1075,7 +1075,10 @@ function setupTouchpad() {
   pad.addEventListener(
     "wheel",
     function (e) {
-      queueScroll(e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1));
+      queueScroll({
+        scrollX: e.deltaX * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerWidth : 1),
+        scrollY: e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1)
+      });
       e.preventDefault();
     },
     false
@@ -1088,8 +1091,10 @@ function renderPageState() {
   pointerScale = width > 0 ? Math.max(0.75, Math.min(3, width / 1280)) : 1;
   var webPage = state && ((state.current && state.current.webPageActive === true) ||
       (state.cast && state.cast.webPageActive === true));
+  var pluginPage = state && state.current && state.current.pluginPageActive === true;
   document.getElementById("touchpad").textContent = takenOver
-    ? "当前设备被接管，请勿使用飞鼠" : webPage
+    ? "当前设备被接管，请勿使用飞鼠" : pluginPage
+    ? "单击左键 · 双指轻点返回 · 长按拖动 · 双指滚动" : webPage
     ? "单击左键 · 双指轻点右键 · 长按拖动 · 双指滚动 · 无横向滚动时左右前进/后退 · 捏合缩放"
     : "单指移动 · 单击左键 · 双指轻点右键";
   if (takenOver) {

@@ -6,6 +6,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import java.io.*;
 import java.util.concurrent.ExecutorService;
@@ -13,7 +16,7 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 import xiao.bu.tv.jar.ChannelPlugin;
 
-/** Executable plugins are trusted code, pinned by the playlist's SHA-256. */
+/** Loads channel plugins after verifying downloaded JARs. */
 final class JarChannelRuntime {
     interface Callback extends ChannelPlugin.Host {
         boolean current();
@@ -169,7 +172,10 @@ final class JarChannelRuntime {
                     }
                 });
             } catch(Exception|LinkageError e) {
-                main.post(()->{if(!destroyed&&token==generation&&callback.current())callback.status("频道插件加载失败: "+e.getMessage());});
+                AppLog.w("JarChannel", "Plugin load failed", e);
+                String reason = e.getMessage();
+                String detail = reason == null || reason.isEmpty() ? e.getClass().getSimpleName() : reason;
+                main.post(()->{if(!destroyed&&token==generation&&callback.current())callback.status("频道插件加载失败: "+detail);});
             }
         });
     }
@@ -338,6 +344,17 @@ final class JarChannelRuntime {
             failNativePage("pointer",error);return true;
         } finally { event.recycle(); }
     }
+    void inputText(String text) {
+        if (!showsNativePage()) return;
+        View editor = view.findFocus();
+        if (!(editor instanceof EditText) || !editor.isShown() || !editor.isEnabled()) return;
+        try {
+            InputConnection input = editor.onCreateInputConnection(new EditorInfo());
+            if (input != null) input.commitText(text, 1);
+        } catch (RuntimeException | LinkageError error) {
+            failNativePage("text input", error);
+        }
+    }
     boolean dispatchKey(android.view.KeyEvent event){if(!visible())return false;if(browser!=null){browser.requestFocus();return browser.dispatchKeyEvent(event);}return view.dispatchKeyEvent(event);}
     boolean hasNativeFocus(){return visible()&&browser==null&&view.hasFocus();}
     void setActive(boolean active){
@@ -355,7 +372,8 @@ final class JarChannelRuntime {
     }
     private File download(JarChannelSource spec) throws Exception {
         File dir=new File(context.getFilesDir(),"channel-jars");
-        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("无法创建插件目录");
+        if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("无法创建插件目录");
+        if (spec.officialRelease) return OfficialJarRelease.download(context, spec.url, dir);
         File jar=new File(dir,spec.sha+".jar");
         if(jar.exists()) {
             try(InputStream in=new FileInputStream(jar)) {

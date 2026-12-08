@@ -6,9 +6,10 @@ import java.io.IOException;
 import java.util.HashSet;
 import java.util.Set;
 
-/** https://host/plugin.jar?sha256=HEX&...plugin configuration... */
+/** A local plugin, a pinned JAR, or a JAR from an official nTv release. */
 final class JarChannelSource {
     final String url, sha, installed;
+    final boolean officialRelease;
     final JSONObject config;
     static boolean matches(String value) {
         if(value==null)return false;
@@ -38,7 +39,8 @@ final class JarChannelSource {
             if ("sha256".equals(key)) digest=value;
             else config.put(key,value);
         }
-        if (!local && (digest==null || !digest.matches("[0-9a-f]{64}")))
+        officialRelease = !local && digest == null && OfficialJarRelease.matches(url);
+        if (!local && !officialRelease && (digest == null || !digest.matches("[0-9a-f]{64}")))
             throw new IOException("JAR 频道缺少有效 SHA-256");
         sha=digest;
     }

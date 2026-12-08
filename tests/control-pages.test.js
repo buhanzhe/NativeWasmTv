@@ -1942,3 +1942,31 @@ test('render selection saves once, survives stale state and rolls back errors',(
  get('videoRenderMode').value='surface';c.saveVideoRenderMode();b.requests.at(-1).respond({message:'failed'},500);
  assert.equal(get('videoRenderMode').value,'texture');
 });
+
+test('fly mouse sends horizontal and vertical mouse wheel deltas through the pointer queue', () => {
+  const source = fs.readFileSync(path.join(root, 'js/pages/flymouse.js'), 'utf8');
+  const start = source.indexOf('function setupTouchpad()');
+  const end = source.indexOf('function renderPageState()', start);
+  const listeners = {};
+  const commands = [];
+  const context = vm.createContext({
+    document: {
+      addEventListener() {},
+      getElementById() {return {addEventListener(type, callback) {listeners[type] = callback;}};}
+    },
+    window: {addEventListener() {}},
+    NtvTrackpadGesture: function () {},
+    pointerQueue: {push(command) {commands.push(JSON.parse(JSON.stringify(command)));}},
+    innerWidth: 800,
+    innerHeight: 600
+  });
+  vm.runInContext(source.slice(start, end) + '\nsetupTouchpad();', context);
+  let prevented = 0;
+  listeners.wheel({deltaX: -6, deltaY: 25, deltaMode: 0, preventDefault() {prevented++;}});
+  listeners.wheel({deltaX: 0, deltaY: -3, deltaMode: 1, preventDefault() {prevented++;}});
+  assert.deepEqual(commands, [
+    {action:'scroll', scrollX:-6, scrollY:25},
+    {action:'scroll', scrollX:0, scrollY:-48}
+  ]);
+  assert.equal(prevented, 2);
+});

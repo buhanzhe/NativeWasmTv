@@ -568,6 +568,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private Ku9ScriptResolver ku9ScriptResolver;
     private JarChannelRuntime jarChannelRuntime;
     private long lastJarBackPressedAt;
+    private int jarMouseBackRequest = -1;
     private CjsSiteResolver cjsSiteResolver;
     private DirectVideoView videoView;
 
@@ -3768,6 +3769,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             current.put("sourceCount", Math.max(1, channel.sourceCount()));
             current.put("webPageActive", webSourceView != null
                     && webSourceView.hasRetainedPage() && webSourceView.isPageVisible());
+            current.put("pluginPageActive", jarChannelRuntime != null && jarChannelRuntime.showsNativePage());
             applyBrowserChannelIdentity(current);
             root.put("current", current);
             if (full) {
@@ -5239,6 +5241,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             dispatchFlyMouseClick();
         } else if ("rightclick".equals(action)) {
             dispatchFlyMouseButtonUp(true);
+            if (nativeJarPageOwnsInput()) {
+                onBackPressed();
+                return;
+            }
             flyMouseActionButton = MotionEvent.BUTTON_SECONDARY;
             try { dispatchFlyMouseClick(); }
             finally { flyMouseActionButton = MotionEvent.BUTTON_PRIMARY; }
@@ -5279,7 +5285,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         keyCode, 0, metaState));
             }
         } else if ("text".equals(action)) {
-            if (webSourceView != null) {
+            if (nativeJarPageOwnsInput()) {
+                jarChannelRuntime.inputText(text);
+            } else if (webSourceView != null) {
                 webSourceView.inputTextRemote(text);
             }
         } else {
@@ -5456,6 +5464,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 }
                 scheduleChannelListDismiss();
             }
+            return;
+        }
+        if (nativeJarPageOwnsInput()) {
+            dispatchFlyMouseMotionEvent(MotionEvent.ACTION_SCROLL, SystemClock.uptimeMillis(), scrollX, scrollY);
             return;
         }
         if (webSourceView != null && webSourceView.isPageVisible()) {
@@ -17699,6 +17711,23 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     public boolean dispatchTouchEvent(MotionEvent event) {
         if(receiverRenderOnly)return true;
         int action = event.getActionMasked();
+        if (isMouseInput(event)) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                int buttons = event.getButtonState();
+                jarMouseBackRequest = (buttons & MotionEvent.BUTTON_SECONDARY) != 0
+                        && (buttons & MotionEvent.BUTTON_PRIMARY) == 0
+                        && remoteCatalogUrl.length() == 0 && nativeJarPageOwnsInput() ? playRequestId : -1;
+            }
+            if (jarMouseBackRequest != -1) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    boolean back = action == MotionEvent.ACTION_UP && jarMouseBackRequest == playRequestId
+                            && nativeJarPageOwnsInput();
+                    jarMouseBackRequest = -1;
+                    if (back) onBackPressed();
+                }
+                return true;
+            }
+        }
         if (playbackGestureTracking && playbackGestureControls) return handlePlaybackGesture(event);
         if(channelListPanel!=null&&channelListPanel.getVisibility()==View.VISIBLE&&videoControlsOverlay!=null&&videoControlsOverlay.visible())videoControlsOverlay.hide();
         if (videoControlsOverlay != null && videoControlsOverlay.visible()) {
@@ -17718,6 +17747,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (jarPageOwnsInput()) {
             playbackGestureTracking = false;
             playbackGestureEdgeBlocked = false;
+            if (action == MotionEvent.ACTION_DOWN) setRemoteInputMode(false);
             return jarChannelRuntime.dispatchPointer(event, false);
         }
         if (action == MotionEvent.ACTION_DOWN && webSourceView != null
@@ -17762,6 +17792,30 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             return handlePlaybackGesture(event);
         }
         return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (isMouseInput(event) && !receiverRenderOnly && remoteCatalogUrl.length() == 0) {
+            int action = event.getActionMasked();
+            if (jarMouseBackRequest != -1 && (action == MotionEvent.ACTION_BUTTON_PRESS
+                    || action == MotionEvent.ACTION_BUTTON_RELEASE)) return true;
+            if (nativeJarPageOwnsInput() && (action == MotionEvent.ACTION_SCROLL
+                    || action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE
+                    || action == MotionEvent.ACTION_HOVER_EXIT)) {
+                if (action == MotionEvent.ACTION_SCROLL) setRemoteInputMode(false);
+                return jarChannelRuntime.dispatchPointer(event, false);
+            }
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private static boolean isMouseInput(MotionEvent event) {
+        return (event.getSource() & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE;
+    }
+
+    private boolean nativeJarPageOwnsInput() {
+        return jarPageOwnsInput() && jarChannelRuntime.showsNativePage();
     }
 
     private boolean jarPageOwnsInput() {
