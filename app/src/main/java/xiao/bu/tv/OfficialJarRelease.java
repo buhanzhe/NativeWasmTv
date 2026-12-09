@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
 
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -18,6 +17,12 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,6 +43,14 @@ final class OfficialJarRelease {
             + "[A-Za-z0-9][A-Za-z0-9._-]{0,79}/(bl|tvbox|file-browser)\\.jar");
     private static final long REFRESH_MS = TimeUnit.MINUTES.toMillis(1);
     private static final String CACHE_PREFERENCES = "channel-jar-release-cache";
+    private static final Set<String> PENDING_REFRESHES = new HashSet<>();
+    private static final ConcurrentHashMap<String, Object> WRITE_LOCKS = new ConcurrentHashMap<>();
+    private static final ThreadPoolExecutor REFRESHER = new ThreadPoolExecutor(0, 1,
+            10, TimeUnit.SECONDS, new ArrayBlockingQueue<>(3), work -> {
+                Thread thread = new Thread(work, "channel-jar-refresh");
+                thread.setPriority(Thread.MIN_PRIORITY);
+                return thread;
+            });
     private static OkHttpClient client;
 
     private OfficialJarRelease() { }
@@ -46,53 +59,130 @@ final class OfficialJarRelease {
         return ASSET.matcher(url).matches();
     }
 
-    static synchronized File download(Context context, String url, File directory) throws Exception {
+    static File download(Context context, String url, File directory) throws Exception {
         Matcher asset = ASSET.matcher(url);
         if (!asset.matches()) throw new IOException("官方插件地址无效");
         String id = asset.group(1);
         SharedPreferences prefs = context.getSharedPreferences(CACHE_PREFERENCES, Context.MODE_PRIVATE);
         String checkedKey = url + ":checked";
         RemoteFileMetadata previous = RemoteFileMetadata.fromJson(prefs.getString(url, ""));
-        File cached = null;
-        if (previous != null && previous.appliesTo(url) && !previous.localMd5.isEmpty()) {
-            File jar = cachedJar(directory, id, previous);
-            RemoteFileMetadata.recover(jar);
-            if (previous.matchesLocal(jar)) cached = jar;
+        File cached = verifiedCacheFile(directory, id, url, previous, false);
+        if (cached != null) {
+            refreshInBackground(context.getApplicationContext(), url, directory, id, prefs, checkedKey);
+            return cached;
         }
-        long now = System.currentTimeMillis();
-        long checked = prefs.getLong(checkedKey, 0);
-        if (cached != null && checked <= now && now - checked < REFRESH_MS) return cached;
 
-        try {
-            return refresh(context, url, directory, id, prefs, cached, previous, checkedKey);
-        } catch (Exception error) {
+        synchronized (writeLock(id)) {
+            previous = RemoteFileMetadata.fromJson(prefs.getString(url, ""));
+            cached = verifiedCacheFile(directory, id, url, previous, true);
             if (cached != null) {
-                AppLog.w("JarChannel", "Unable to refresh release plugin " + id, error);
-                prefs.edit().putLong(checkedKey, System.currentTimeMillis()).apply();
+                refreshInBackground(context.getApplicationContext(), url, directory, id, prefs, checkedKey);
                 return cached;
             }
-            String expected = mirrorPin(url);
-            if (expected == null || !GithubProxy.isEnabled() || Thread.currentThread().isInterrupted()
+            return downloadUncached(context, url, directory, id, prefs, checkedKey);
+        }
+    }
+
+    private static Object writeLock(String id) {
+        Object created = new Object();
+        Object existing = WRITE_LOCKS.putIfAbsent(id, created);
+        return existing == null ? created : existing;
+    }
+
+    private static File verifiedCacheFile(File directory, String id, String url,
+            RemoteFileMetadata metadata, boolean recover) {
+        if (metadata == null || !metadata.appliesTo(url) || metadata.localMd5.isEmpty()) return null;
+        File jar = cachedJar(directory, id, metadata);
+        if (recover) RemoteFileMetadata.recover(jar);
+        return metadata.matchesLocal(jar) ? jar : null;
+    }
+
+    private static boolean checkedRecently(SharedPreferences prefs, String checkedKey) {
+        long now = System.currentTimeMillis();
+        long checked = prefs.getLong(checkedKey, 0);
+        return checked <= now && now - checked < REFRESH_MS;
+    }
+
+    private static void refreshInBackground(Context context, String url, File directory, String id,
+            SharedPreferences prefs, String checkedKey) {
+        if (checkedRecently(prefs, checkedKey)) return;
+        synchronized (PENDING_REFRESHES) {
+            if (!PENDING_REFRESHES.add(url)) return;
+        }
+        try {
+            REFRESHER.execute(() -> {
+                try {
+                    synchronized (writeLock(id)) {
+                        if (checkedRecently(prefs, checkedKey)) return;
+                        try {
+                            RemoteFileMetadata previous = RemoteFileMetadata.fromJson(prefs.getString(url, ""));
+                            File cached = verifiedCacheFile(directory, id, url, previous, false);
+                            if (cached != null) refresh(context, url, directory, id, prefs, cached, previous, checkedKey);
+                        } catch (Exception | LinkageError error) {
+                            AppLog.w("JarChannel", "Unable to refresh release plugin " + id, error);
+                            prefs.edit().putLong(checkedKey, System.currentTimeMillis()).apply();
+                        }
+                    }
+                } finally {
+                    synchronized (PENDING_REFRESHES) { PENDING_REFRESHES.remove(url); }
+                }
+            });
+        } catch (RejectedExecutionException busy) {
+            synchronized (PENDING_REFRESHES) { PENDING_REFRESHES.remove(url); }
+        }
+    }
+
+    private static File downloadUncached(Context context, String url, File directory, String id,
+            SharedPreferences prefs, String checkedKey) throws Exception {
+        try {
+            return refresh(context, url, directory, id, prefs, null, null, checkedKey);
+        } catch (Exception error) {
+            if (Thread.currentThread().isInterrupted()
                     || !(error instanceof InterruptedIOException || error instanceof SSLException
                          || error instanceof ConnectException || error instanceof UnknownHostException)) throw error;
+            MirrorArtifact expected = mirrorArtifact(url);
+            if (expected == null || !GithubProxy.isEnabled())
+                throw new IOException("官方插件下载失败，请检查电视网络后重试", error);
             AppLog.i("JarChannel", "Direct release download unavailable, trying verified mirror for " + id);
+            File temporary = File.createTempFile("release-", ".tmp", directory);
             try {
-                byte[] bytes = RadioUiCatalog.download(url, InstalledPlugins.LIMIT, 15000);
-                if (!expected.equals(TvbusBundle.sha(bytes))) throw new IOException("加速下载的插件校验失败");
-                RemoteFileMetadata remote = new RemoteFileMetadata(url, bytes.length, "", "", "", 0L);
-                return saveJar(new ByteArrayInputStream(bytes), remote, directory, id, prefs, checkedKey);
+                RadioUiCatalog.downloadVerifiedRelease(url, temporary, expected.bytes, expected.sha256);
+                RemoteFileMetadata remote = new RemoteFileMetadata(url, expected.bytes, "", "", "", 0L);
+                return cacheJar(temporary, remote, directory, id, prefs, checkedKey);
             } catch (Exception backupError) {
                 throw new IOException("官方插件下载失败，请检查电视网络后重试", backupError);
+            } finally {
+                temporary.delete();
             }
         }
     }
 
-    private static String mirrorPin(String url) {
-        // The v1.0.7 release catalog provides an independent pin for these fallback downloads.
+    private static final class MirrorArtifact {
+        final int bytes;
+        final String sha256;
+
+        MirrorArtifact(int bytes, String sha256) {
+            this.bytes = bytes;
+            this.sha256 = sha256;
+        }
+    }
+
+    private static MirrorArtifact mirrorArtifact(String url) {
+        // Use the official release catalogs to verify downloads through third-party accelerators.
+        String current = DOWNLOAD_PREFIX + "v1.0.8/";
+        if (url.equals(current + "tvbox.jar"))
+            return new MirrorArtifact(3784997, "554f820f80ddc568c2b07231ad93b008074e9d800b930c570f365c3f6047bc49");
+        if (url.equals(current + "bl.jar"))
+            return new MirrorArtifact(723644, "73b71add12e4ec2fea5aafe68e39f031fd8d71b9d4e6fcb03ef5bc71fe5be223");
+        if (url.equals(current + "file-browser.jar"))
+            return new MirrorArtifact(402340, "6127800ee9abdcf5321a9638234f205802dbf6a903a2853814ad014a55682c14");
         String base = DOWNLOAD_PREFIX + "v1.0.7/";
-        if (url.equals(base + "tvbox.jar")) return "f3d366ea6cacc74656d31101639a06fc47c63fa54e110adf4aa0fde3b9a068f6";
-        if (url.equals(base + "bl.jar")) return "44508531a0ccaa078a1d6d3a4d0ef4351e61c6e8f34bf01954b5dcaebf04a661";
-        if (url.equals(base + "file-browser.jar")) return "3efda8982647415f8a67e3adfa95139e9d2634bf4383f318972d28c0e021b14d";
+        if (url.equals(base + "tvbox.jar"))
+            return new MirrorArtifact(3784728, "f3d366ea6cacc74656d31101639a06fc47c63fa54e110adf4aa0fde3b9a068f6");
+        if (url.equals(base + "bl.jar"))
+            return new MirrorArtifact(723546, "44508531a0ccaa078a1d6d3a4d0ef4351e61c6e8f34bf01954b5dcaebf04a661");
+        if (url.equals(base + "file-browser.jar"))
+            return new MirrorArtifact(393740, "3efda8982647415f8a67e3adfa95139e9d2634bf4383f318972d28c0e021b14d");
         return null;
     }
 
@@ -142,18 +232,23 @@ final class OfficialJarRelease {
                 }
                 out.getFD().sync();
             }
-            RemoteFileMetadata verified = remote.verify(temporary, "插件");
-            InstalledPlugins.metadata(temporary, id);
-            File jar = cachedJar(directory, id, verified);
-            if (!verified.matchesLocal(jar)) {
-                if (!temporary.setReadOnly()) throw new IOException("插件必须只读");
-                RemoteFileMetadata.replaceAtomically(jar, temporary, "插件");
-            }
-            prefs.edit().putString(remote.requestUrl, verified.toJson()).putLong(checkedKey, System.currentTimeMillis()).apply();
-            return jar;
+            return cacheJar(temporary, remote, directory, id, prefs, checkedKey);
         } finally {
             temporary.delete();
         }
+    }
+
+    private static File cacheJar(File temporary, RemoteFileMetadata remote, File directory, String id,
+            SharedPreferences prefs, String checkedKey) throws Exception {
+        RemoteFileMetadata verified = remote.verify(temporary, "插件");
+        InstalledPlugins.metadata(temporary, id);
+        File jar = cachedJar(directory, id, verified);
+        if (!verified.matchesLocal(jar)) {
+            if (!temporary.setReadOnly()) throw new IOException("插件必须只读");
+            RemoteFileMetadata.replaceAtomically(jar, temporary, "插件");
+        }
+        prefs.edit().putString(remote.requestUrl, verified.toJson()).putLong(checkedKey, System.currentTimeMillis()).apply();
+        return jar;
     }
 
     private static synchronized OkHttpClient client(Context context) throws GeneralSecurityException, IOException {

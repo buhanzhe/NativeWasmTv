@@ -67,7 +67,11 @@ final class GithubProxy {
         return null;
     }
 
-    static synchronized String[] candidates(String url) {
+    static String[] candidates(String url) {
+        return candidates(url, false);
+    }
+
+    static synchronized String[] candidates(String url, boolean includeRecentFailures) {
         String source = githubSource(url);
         if (source == null) return new String[] {url};
         if (!enabled) return new String[] {source};
@@ -79,7 +83,7 @@ final class GithubProxy {
         java.util.List<String> candidates = new java.util.ArrayList<String>();
         for (String prefix : order) {
             Long until = failedUntil.get(prefix);
-            if (until == null || until <= now) candidates.add(prefix + source);
+            if (includeRecentFailures || until == null || until <= now) candidates.add(prefix + source);
         }
         // Allow recovery when every accelerator failed recently.
         if (candidates.isEmpty()) for (String prefix : order) candidates.add(prefix + source);

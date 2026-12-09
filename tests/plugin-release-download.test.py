@@ -26,6 +26,10 @@ final class GithubProxy {
     static final List<String> accepted = new ArrayList<>(), rejected = new ArrayList<>();
 
     static String[] candidates(String url) { return new String[]{SHORT, WRONG, SHORT, url}; }
+    static String[] candidates(String url, boolean includeRecentFailures) {
+        if (!includeRecentFailures) throw new AssertionError("Release download omitted recently failed routes");
+        return candidates(url);
+    }
     static void succeeded(String url) { accepted.add(url); }
     static void failed(String url) { rejected.add(url); }
 }
@@ -40,22 +44,40 @@ final class NetworkClient {
     static final Map<String, byte[]> responses = new HashMap<>();
     static final List<String> tried = new ArrayList<>();
     static final List<String> closed = new ArrayList<>();
-    static boolean failNext;
+    static final List<Integer> budgets = new ArrayList<>();
+    static String slowRoute;
 
     static HttpURLConnection openBounded(URL url, int timeout, boolean http1) {
-        if (!http1 || timeout <= 0 || timeout > 5000) throw new AssertionError("Unbounded plugin transport");
+        if (!http1 || timeout <= 0 || timeout > 15000) throw new AssertionError("Unbounded plugin transport");
         String address = url.toString();
         tried.add(address);
-        byte[] data = failNext ? null : responses.get(address);
-        failNext = false;
+        budgets.add(timeout);
+        byte[] data = responses.get(address);
+        boolean slow = address.equals(slowRoute);
         return new HttpURLConnection(url) {
             public void connect() { }
             public boolean usingProxy() { return false; }
             public void disconnect() { closed.add(address); }
-            public int getResponseCode() { return data == null ? 503 : 200; }
+            public int getResponseCode() { return data != null || slow ? 200 : 503; }
             public int getContentLength() { return -1; }
-            public InputStream getInputStream() { return new ByteArrayInputStream(data); }
+            public InputStream getInputStream() {
+                if (!slow) return new ByteArrayInputStream(data);
+                return new InputStream() {
+                    public int read() throws IOException {
+                        android.os.SystemClock.advance(timeout);
+                        throw new SocketTimeoutException("Fixture mirror exhausted its request time");
+                    }
+                };
+            }
         };
+    }
+
+    static void resetAttempts() {
+        tried.clear();
+        closed.clear();
+        budgets.clear();
+        GithubProxy.accepted.clear();
+        GithubProxy.rejected.clear();
     }
 }
 
@@ -68,7 +90,7 @@ public final class ReleaseTransferCheck {
         NetworkClient.responses.put(GithubProxy.SHORT, new byte[]{1, 2, 3});
         NetworkClient.responses.put(GithubProxy.WRONG, new byte[]{1, 2, 3, 5});
         NetworkClient.responses.put(official, correct);
-        RadioUiCatalog.downloadVerifiedRelease(official, staging, correct.length, sha, 5000);
+        RadioUiCatalog.downloadVerifiedRelease(official, staging, correct.length, sha);
         List<String> expected = Arrays.asList(GithubProxy.SHORT, GithubProxy.WRONG, official);
         if (!NetworkClient.tried.equals(expected) || !NetworkClient.closed.equals(expected)
                 || !GithubProxy.rejected.equals(expected.subList(0, 2))
@@ -77,13 +99,58 @@ public final class ReleaseTransferCheck {
             throw new AssertionError("Failed mirrors must leave the verified package and free their connections");
         }
 
-        NetworkClient.tried.clear();
-        NetworkClient.failNext = true;
-        byte[] catalog = RadioUiCatalog.downloadDirect(official, correct.length, 5000);
-        if (!Arrays.equals(correct, catalog) || !NetworkClient.tried.equals(Arrays.asList(official, official))) {
-            throw new AssertionError("Release catalog must retry its trusted origin");
+        NetworkClient.resetAttempts();
+        NetworkClient.responses.remove(official);
+        try {
+            RadioUiCatalog.downloadVerifiedRelease(official, staging, correct.length, sha);
+            throw new AssertionError("All invalid routes must fail the download");
+        } catch (IOException expectedFailure) {
+            if (!NetworkClient.tried.equals(expected) || !NetworkClient.closed.equals(expected)
+                    || !GithubProxy.rejected.equals(expected) || !GithubProxy.accepted.isEmpty()) {
+                throw new AssertionError("A rejected response must never mark its route as healthy");
+            }
         }
-        System.out.println("PASS release transfers: short and corrupt mirror retries, digest validation and trusted catalog origin");
+
+        NetworkClient.resetAttempts();
+        NetworkClient.slowRoute = GithubProxy.SHORT;
+        byte[] large = new byte[1024 * 1024];
+        Arrays.fill(large, (byte) 0xAB);
+        NetworkClient.responses.put(GithubProxy.WRONG, large);
+        RadioUiCatalog.downloadVerifiedRelease(official, staging, large.length, ByteString.of(large).sha256().hex());
+        List<String> failover = Arrays.asList(GithubProxy.SHORT, GithubProxy.WRONG);
+        if (!NetworkClient.tried.equals(failover) || !NetworkClient.closed.equals(failover)
+                || !NetworkClient.budgets.equals(Arrays.asList(15000, 15000))
+                || !GithubProxy.rejected.equals(Collections.singletonList(GithubProxy.SHORT))
+                || !GithubProxy.accepted.equals(Collections.singletonList(GithubProxy.WRONG))
+                || !Arrays.equals(large, Files.readAllBytes(staging.toPath()))) {
+            throw new AssertionError("A full timeout on the first mirror must leave a full attempt for the second");
+        }
+        System.out.println("PASS release transfers: short and corrupt responses, complete timeout failover, verified bytes and closed connections");
+    }
+}
+"""
+
+
+ROUTES = r"""
+package xiao.bu.tv;
+
+import java.util.Arrays;
+import java.util.List;
+
+public final class ReleaseRouteCheck {
+    public static void main(String[] args) {
+        String mirror = "https://mirror.test/";
+        String asset = "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.8/tvbox.jar";
+        String missing = "https://github.com/buhanzhe/ntv-plugin/releases/latest/download/missing.json";
+        GithubProxy.setBaseUrl(mirror);
+        GithubProxy.failed(mirror + missing);
+        List<String> ordinary = Arrays.asList(GithubProxy.candidates(asset));
+        List<String> release = Arrays.asList(GithubProxy.candidates(asset, true));
+        if (ordinary.contains(mirror + asset) || !release.get(0).equals(mirror + asset)
+                || !release.containsAll(ordinary) || release.size() != ordinary.size() + 1) {
+            throw new AssertionError("A failure on another resource must not exclude a release route");
+        }
+        System.out.println("PASS verified release routes keep the configured mirror after an unrelated failure");
     }
 }
 """
@@ -100,7 +167,9 @@ def main():
         java.write_text(TRANSPORT, encoding="utf-8")
         clock = workspace / "SystemClock.java"
         clock.write_text("package android.os; public final class SystemClock {"
-                         "public static long elapsedRealtime() { return System.nanoTime() / 1000000L; }}",
+                         "private static long now;"
+                         "public static long elapsedRealtime() { return now; }"
+                         "public static void advance(long millis) { now += millis; }}",
                          encoding="utf-8")
         classpath = os.pathsep.join(map(str, (workspace, SDK, OKIO)))
         catalog = ROOT / "app/src/main/java/xiao/bu/tv/RadioUiCatalog.java"
@@ -108,6 +177,15 @@ def main():
                         str(clock), str(java), str(catalog)], check=True)
         subprocess.run([tool("java"), "-cp", classpath, "xiao.bu.tv.ReleaseTransferCheck",
                         str(workspace / "staging.jar")], check=True)
+        routes = workspace / "ReleaseRouteCheck.java"
+        routes.write_text(ROUTES, encoding="utf-8")
+        route_classes = workspace / "routes"
+        route_classes.mkdir()
+        proxy = ROOT / "app/src/main/java/xiao/bu/tv/GithubProxy.java"
+        subprocess.run([tool("javac"), "-encoding", "UTF-8", "-cp", str(SDK), "-d", str(route_classes),
+                        str(proxy), str(routes)], check=True)
+        subprocess.run([tool("java"), "-cp", os.pathsep.join(map(str, (route_classes, SDK))),
+                        "xiao.bu.tv.ReleaseRouteCheck"], check=True)
 
 
 if __name__ == "__main__":

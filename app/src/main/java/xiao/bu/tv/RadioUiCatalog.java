@@ -5,8 +5,12 @@ import android.content.SharedPreferences;
 import org.json.*;
 import java.io.*;
 import java.net.*;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.Executors;
+import okio.ByteString;
 
 /** Only choice metadata is bundled; every renderer is downloaded and cached separately. */
 final class RadioUiCatalog {
@@ -75,24 +79,73 @@ final class RadioUiCatalog {
         });
     }
     static byte[] download(String url,int limit,int timeoutMs) throws IOException {
-        String[] routes=GithubProxy.candidates(url);
-        int attemptMs=timeoutMs>8000?15000:4000;
-        long deadline=android.os.SystemClock.elapsedRealtime()+timeoutMs;IOException last=null;
-        for(String route:routes){
-            int remaining=(int)(deadline-android.os.SystemClock.elapsedRealtime());if(remaining<=0)break;
-            HttpURLConnection connection=null;
+        return download(GithubProxy.candidates(url),limit,timeoutMs,timeoutMs>8000?15000:4000,
+                false,input->read(input,limit));
+    }
+
+    static void downloadVerifiedRelease(String url, File target, int bytes, String sha)
+            throws IOException {
+        Set<String> routes = new LinkedHashSet<>();
+        // Another GitHub resource can fail on a route that still serves this release file.
+        Collections.addAll(routes, GithubProxy.candidates(url, true));
+        routes.add(url);
+        int attemptMs = bytes >= 1024 * 1024 ? 15000 : 12000;
+        // Leave time for a second transfer even if the first route uses its full timeout.
+        int timeoutMs = 2 * attemptMs + 2000;
+        download(routes.toArray(new String[0]), bytes, timeoutMs, attemptMs, true, input -> {
+            MessageDigest digest;
             try {
-                connection=NetworkClient.openBounded(new URL(route),Math.min(remaining,attemptMs),false);
-                connection.setConnectTimeout(Math.min(4000,remaining));connection.setReadTimeout(Math.min(8000,remaining));
-                int code=connection.getResponseCode();if(code<200||code>=300)throw new IOException("下载 HTTP "+code);
-                if(connection.getContentLength()>limit)throw new IOException("下载文件过大");
-                try(InputStream in=connection.getInputStream()){
-                    byte[] data=read(in,limit);GithubProxy.succeeded(route);return data;
+                digest = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException error) {
+                throw new IOException("无法校验插件 SHA-256", error);
+            }
+            try (FileOutputStream output = new FileOutputStream(target)) {
+                if (copy(new DigestInputStream(input, digest), output, bytes) != bytes)
+                    throw new IOException("插件文件大小与发布清单不一致");
+                if (!sha.equals(ByteString.of(digest.digest()).hex()))
+                    throw new IOException("插件 SHA-256 校验失败");
+                output.getFD().sync();
+            }
+            return null;
+        });
+    }
+
+    private interface Transfer<T> { T receive(InputStream input) throws IOException; }
+
+    private static <T> T download(String[] routes, int limit, int timeoutMs, int attemptMs,
+            boolean http1, Transfer<T> transfer) throws IOException {
+        long deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs;
+        IOException last = null;
+        for (String route : routes) {
+            int remaining = (int)(deadline - android.os.SystemClock.elapsedRealtime());
+            if (remaining <= 0) break;
+            HttpURLConnection connection = null;
+            URL address = null;
+            try {
+                address = new URL(route);
+                connection = NetworkClient.openBounded(address, Math.min(remaining, attemptMs), http1);
+                if (http1) connection.setRequestProperty("Accept-Encoding", "identity");
+                connection.setConnectTimeout(Math.min(4000, remaining));
+                connection.setReadTimeout(Math.min(8000, remaining));
+                int code = connection.getResponseCode();
+                if (code < 200 || code >= 300) throw new IOException("下载 HTTP " + code);
+                if (connection.getContentLength() > limit) throw new IOException("下载文件过大");
+                try (InputStream input = connection.getInputStream()) {
+                    T data = transfer.receive(input);
+                    GithubProxy.succeeded(route);
+                    if (http1) AppLog.i("PluginRelease", "Verified plugin download from " + address.getHost());
+                    return data;
                 }
-            }catch(IOException e){last=e;GithubProxy.failed(route);}
-            finally{if(connection!=null)connection.disconnect();}
+            } catch (IOException error) {
+                last = error;
+                GithubProxy.failed(route);
+                if (http1 && address != null) AppLog.w("PluginRelease", "Plugin route " + address.getHost() + " failed: "
+                        + error.getClass().getSimpleName());
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
         }
-        throw last==null?new IOException("下载超时"):last;
+        throw last == null ? new IOException("下载超时") : last;
     }
     static byte[] read(InputStream in,int limit) throws IOException {
         ByteArrayOutputStream out=new ByteArrayOutputStream();
