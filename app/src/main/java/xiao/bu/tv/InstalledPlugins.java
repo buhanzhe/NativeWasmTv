@@ -52,8 +52,17 @@ final class InstalledPlugins {
     }
 
     static DexClassLoader loader(Context context, File jar) throws IOException {
+        return loader(jar, new File(directory(context), "dex"));
+    }
+
+    static DexClassLoader channelRecoveryLoader(Context context, File jar) throws IOException {
+        File cache = context.getCacheDir();
+        if (cache == null) throw new IOException("无法创建插件优化缓存");
+        return loader(jar, new File(cache, "channel-plugin-dex"));
+    }
+
+    private static DexClassLoader loader(File jar, File dex) throws IOException {
         if (!jar.setReadOnly()) throw new IOException("插件必须只读");
-        File dex = new File(directory(context), "dex");
         if (!dex.isDirectory() && !dex.mkdirs() && !dex.isDirectory()) throw new IOException("无法创建 DEX 目录");
         return new DexClassLoader(jar.getAbsolutePath(), dex.getAbsolutePath(), null,
                 ChannelPlugin.class.getClassLoader());

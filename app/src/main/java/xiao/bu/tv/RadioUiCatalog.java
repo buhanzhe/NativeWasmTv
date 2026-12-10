@@ -83,15 +83,21 @@ final class RadioUiCatalog {
                 false,input->read(input,limit));
     }
 
-    static void downloadVerifiedRelease(String url, File target, int bytes, String sha)
+    static void downloadVerifiedRelease(String url, String contentsUrl, String sourceUrl, File target, int bytes, String sha)
             throws IOException {
         Set<String> routes = new LinkedHashSet<>();
-        // Another GitHub resource can fail on a route that still serves this release file.
-        Collections.addAll(routes, GithubProxy.candidates(url, true));
-        routes.add(url);
+        if (contentsUrl != null) routes.add(contentsUrl);
+        if (GithubProxy.isEnabled()) {
+            // Another GitHub resource can fail on a route that still serves this release file.
+            Collections.addAll(routes, GithubProxy.candidates(url, true));
+            routes.add(url);
+        }
+        if (sourceUrl != null) routes.add(sourceUrl);
+        if (routes.isEmpty()) routes.add(url);
         int attemptMs = bytes >= 1024 * 1024 ? 15000 : 12000;
         // Leave time for a second transfer even if the first route uses its full timeout.
         int timeoutMs = 2 * attemptMs + 2000;
+        if (routes.size() == 1) attemptMs = timeoutMs;
         download(routes.toArray(new String[0]), bytes, timeoutMs, attemptMs, true, input -> {
             MessageDigest digest;
             try {
@@ -113,7 +119,7 @@ final class RadioUiCatalog {
     private interface Transfer<T> { T receive(InputStream input) throws IOException; }
 
     private static <T> T download(String[] routes, int limit, int timeoutMs, int attemptMs,
-            boolean http1, Transfer<T> transfer) throws IOException {
+            boolean verifiedRelease, Transfer<T> transfer) throws IOException {
         long deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs;
         IOException last = null;
         for (String route : routes) {
@@ -123,8 +129,12 @@ final class RadioUiCatalog {
             URL address = null;
             try {
                 address = new URL(route);
-                connection = NetworkClient.openBounded(address, Math.min(remaining, attemptMs), http1);
-                if (http1) connection.setRequestProperty("Accept-Encoding", "identity");
+                connection = NetworkClient.openBounded(address, Math.min(remaining, attemptMs), verifiedRelease);
+                if (verifiedRelease) {
+                    connection.setRequestProperty("Accept-Encoding", "identity");
+                    if ("api.github.com".equals(address.getHost()))
+                        connection.setRequestProperty("Accept", "application/vnd.github.raw+json");
+                }
                 connection.setConnectTimeout(Math.min(4000, remaining));
                 connection.setReadTimeout(Math.min(8000, remaining));
                 int code = connection.getResponseCode();
@@ -133,13 +143,13 @@ final class RadioUiCatalog {
                 try (InputStream input = connection.getInputStream()) {
                     T data = transfer.receive(input);
                     GithubProxy.succeeded(route);
-                    if (http1) AppLog.i("PluginRelease", "Verified plugin download from " + address.getHost());
+                    if (verifiedRelease) AppLog.i("PluginRelease", "Verified plugin download from " + address.getHost());
                     return data;
                 }
             } catch (IOException error) {
                 last = error;
                 GithubProxy.failed(route);
-                if (http1 && address != null) AppLog.w("PluginRelease", "Plugin route " + address.getHost() + " failed: "
+                if (verifiedRelease && address != null) AppLog.w("PluginRelease", "Plugin route " + address.getHost() + " failed: "
                         + error.getClass().getSimpleName());
             } finally {
                 if (connection != null) connection.disconnect();

@@ -12,7 +12,11 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Date;
 import java.util.Locale;
+
+import okhttp3.Headers;
+import okhttp3.Response;
 
 /** HTTP validators and content checksum used by channel-source and EPG caches. */
 final class RemoteFileMetadata {
@@ -61,9 +65,17 @@ final class RemoteFileMetadata {
 
     static RemoteFileMetadata fromResponse(HttpURLConnection connection,
             String requestUrl) {
-        return new RemoteFileMetadata(requestUrl, responseLength(connection),
-                responseMd5(connection), "", connection.getHeaderField("ETag"),
-                connection.getLastModified());
+        return fromHeaders(requestUrl, connection::getHeaderField, connection.getLastModified());
+    }
+
+    static RemoteFileMetadata fromResponse(Response response, String requestUrl) {
+        Date lastModified = response.headers().getDate("Last-Modified");
+        return fromHeaders(requestUrl, response::header, lastModified == null ? 0 : lastModified.getTime());
+    }
+
+    private static RemoteFileMetadata fromHeaders(String requestUrl, HeaderReader headers, long lastModified) {
+        return new RemoteFileMetadata(requestUrl, responseLength(headers.get("Content-Length")),
+                responseMd5(headers), "", headers.get("ETag"), lastModified);
     }
 
     RemoteFileMetadata verify(byte[] body, String label) throws IOException {
@@ -94,6 +106,12 @@ final class RemoteFileMetadata {
         if (!appliesTo(url)) return;
         if (etag.length() > 0) connection.setRequestProperty("If-None-Match", etag);
         if (lastModified > 0L) connection.setIfModifiedSince(lastModified);
+    }
+
+    void applyConditionalHeaders(Headers.Builder headers, String url) {
+        if (!appliesTo(url)) return;
+        if (etag.length() > 0) headers.set("If-None-Match", etag);
+        if (lastModified > 0L) headers.set("If-Modified-Since", new Date(lastModified));
     }
 
     boolean matchesRemote(RemoteFileMetadata remote, File cachedFile) {
@@ -178,8 +196,9 @@ final class RemoteFileMetadata {
         if (backup.isFile()) backup.renameTo(target);
     }
 
-    private static long responseLength(HttpURLConnection connection) {
-        String value = connection.getHeaderField("Content-Length");
+    private interface HeaderReader { String get(String name); }
+
+    private static long responseLength(String value) {
         if (value == null) return -1L;
         try {
             return Long.parseLong(value.trim());
@@ -188,18 +207,18 @@ final class RemoteFileMetadata {
         }
     }
 
-    private static String responseMd5(HttpURLConnection connection) {
+    private static String responseMd5(HeaderReader reader) {
         String[] headers = { "Content-MD5", "X-Checksum-MD5", "X-Content-MD5",
                 "X-File-MD5", "X-MD5", "X-Ms-Blob-Content-Md5",
                 "X-Amz-Meta-Md5" };
         for (String header : headers) {
-            String normalized = normalizeMd5(connection.getHeaderField(header));
+            String normalized = normalizeMd5(reader.get(header));
             if (normalized.length() > 0) return normalized;
         }
-        String digest = connection.getHeaderField("Digest");
+        String digest = reader.get("Digest");
         String normalized = namedBase64Md5(digest, "md5=");
         if (normalized.length() > 0) return normalized;
-        normalized = namedBase64Md5(connection.getHeaderField("X-Goog-Hash"), "md5=");
+        normalized = namedBase64Md5(reader.get("X-Goog-Hash"), "md5=");
         if (normalized.length() > 0) return normalized;
         // An ETag is an opaque cache validator, even when it looks like an MD5.
         // NAS servers may hash a template or revision rather than these bytes.

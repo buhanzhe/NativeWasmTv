@@ -9,9 +9,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
-import java.net.ConnectException;
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.SocketException;
 import java.net.UnknownHostException;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
@@ -33,12 +32,17 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
+import okhttp3.Headers;
 import okhttp3.OkHttpClient;
-import okhttp3.OkUrlFactory;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 /** Downloads official channel plugins with the HTTP validators used for channel sources. */
 final class OfficialJarRelease {
     private static final String DOWNLOAD_PREFIX = "https://github.com/buhanzhe/ntv-plugin/releases/download/";
+    private static final String SOURCE_PREFIX = "https://raw.githubusercontent.com/buhanzhe/ntv-plugin/";
+    private static final String CONTENTS_PREFIX = "https://api.github.com/repos/buhanzhe/ntv-plugin/contents/";
     private static final Pattern ASSET = Pattern.compile(Pattern.quote(DOWNLOAD_PREFIX)
             + "[A-Za-z0-9][A-Za-z0-9._-]{0,79}/(bl|tvbox|file-browser)\\.jar");
     private static final long REFRESH_MS = TimeUnit.MINUTES.toMillis(1);
@@ -137,16 +141,21 @@ final class OfficialJarRelease {
         try {
             return refresh(context, url, directory, id, prefs, null, null, checkedKey);
         } catch (Exception error) {
-            if (Thread.currentThread().isInterrupted()
-                    || !(error instanceof InterruptedIOException || error instanceof SSLException
-                         || error instanceof ConnectException || error instanceof UnknownHostException)) throw error;
-            MirrorArtifact expected = mirrorArtifact(url);
-            if (expected == null || !GithubProxy.isEnabled())
-                throw new IOException("官方插件下载失败，请检查电视网络后重试", error);
-            AppLog.i("JarChannel", "Direct release download unavailable, trying verified mirror for " + id);
+            if (Thread.currentThread().isInterrupted()) throw error;
+            ReleaseArtifact expected = releaseArtifact(url);
+            if (expected == null) {
+                if (error instanceof InterruptedIOException || error instanceof SSLException
+                        || error instanceof SocketException || error instanceof UnknownHostException)
+                    throw new IOException("官方插件下载失败，请检查电视网络后重试", error);
+                throw error;
+            }
+            AppLog.w("JarChannel", "Direct release download unavailable, trying verified fallback for " + id, error);
             File temporary = File.createTempFile("release-", ".tmp", directory);
             try {
-                RadioUiCatalog.downloadVerifiedRelease(url, temporary, expected.bytes, expected.sha256);
+                String path = "plugins/" + id + "/dist/" + id + ".jar";
+                String contents = CONTENTS_PREFIX + path + "?ref=" + expected.sourceRef;
+                String source = SOURCE_PREFIX + expected.sourceRef + "/" + path;
+                RadioUiCatalog.downloadVerifiedRelease(url, contents, source, temporary, expected.bytes, expected.sha256);
                 RemoteFileMetadata remote = new RemoteFileMetadata(url, expected.bytes, "", "", "", 0L);
                 return cacheJar(temporary, remote, directory, id, prefs, checkedKey);
             } catch (Exception backupError) {
@@ -157,32 +166,36 @@ final class OfficialJarRelease {
         }
     }
 
-    private static final class MirrorArtifact {
+    private static final class ReleaseArtifact {
         final int bytes;
         final String sha256;
+        final String sourceRef;
 
-        MirrorArtifact(int bytes, String sha256) {
+        ReleaseArtifact(int bytes, String sha256, String sourceRef) {
             this.bytes = bytes;
             this.sha256 = sha256;
+            this.sourceRef = sourceRef;
         }
     }
 
-    private static MirrorArtifact mirrorArtifact(String url) {
-        // Use the official release catalogs to verify downloads through third-party accelerators.
+    private static ReleaseArtifact releaseArtifact(String url) {
+        // Published channel artifacts and the repository commits containing the same bytes.
         String current = DOWNLOAD_PREFIX + "v1.0.8/";
+        String currentRef = "95a8a14328adc10a0f62a95b887a001ca1e1b672";
         if (url.equals(current + "tvbox.jar"))
-            return new MirrorArtifact(3784997, "554f820f80ddc568c2b07231ad93b008074e9d800b930c570f365c3f6047bc49");
+            return new ReleaseArtifact(3784997, "554f820f80ddc568c2b07231ad93b008074e9d800b930c570f365c3f6047bc49", currentRef);
         if (url.equals(current + "bl.jar"))
-            return new MirrorArtifact(723644, "73b71add12e4ec2fea5aafe68e39f031fd8d71b9d4e6fcb03ef5bc71fe5be223");
+            return new ReleaseArtifact(723644, "73b71add12e4ec2fea5aafe68e39f031fd8d71b9d4e6fcb03ef5bc71fe5be223", currentRef);
         if (url.equals(current + "file-browser.jar"))
-            return new MirrorArtifact(402340, "6127800ee9abdcf5321a9638234f205802dbf6a903a2853814ad014a55682c14");
+            return new ReleaseArtifact(402340, "6127800ee9abdcf5321a9638234f205802dbf6a903a2853814ad014a55682c14", currentRef);
         String base = DOWNLOAD_PREFIX + "v1.0.7/";
+        String baseRef = "2e934d980273729117d85de0aa3aa7af364ce747";
         if (url.equals(base + "tvbox.jar"))
-            return new MirrorArtifact(3784728, "f3d366ea6cacc74656d31101639a06fc47c63fa54e110adf4aa0fde3b9a068f6");
+            return new ReleaseArtifact(3784728, "f3d366ea6cacc74656d31101639a06fc47c63fa54e110adf4aa0fde3b9a068f6", baseRef);
         if (url.equals(base + "bl.jar"))
-            return new MirrorArtifact(723546, "44508531a0ccaa078a1d6d3a4d0ef4351e61c6e8f34bf01954b5dcaebf04a661");
+            return new ReleaseArtifact(723546, "44508531a0ccaa078a1d6d3a4d0ef4351e61c6e8f34bf01954b5dcaebf04a661", baseRef);
         if (url.equals(base + "file-browser.jar"))
-            return new MirrorArtifact(393740, "3efda8982647415f8a67e3adfa95139e9d2634bf4383f318972d28c0e021b14d");
+            return new ReleaseArtifact(393740, "3efda8982647415f8a67e3adfa95139e9d2634bf4383f318972d28c0e021b14d", baseRef);
         return null;
     }
 
@@ -193,28 +206,27 @@ final class OfficialJarRelease {
     private static File refresh(Context context, String url, File directory, String id, SharedPreferences prefs,
             File cached, RemoteFileMetadata previous, String checkedKey) throws Exception {
         int timeout = cached == null ? 25000 : 8000;
-        HttpURLConnection connection = new OkUrlFactory(client(context).newBuilder()
-                .callTimeout(timeout, TimeUnit.MILLISECONDS).build()).open(new URL(url));
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        if (cached != null) previous.applyConditionalHeaders(connection, url);
-        try {
-            int status = connection.getResponseCode();
+        Headers.Builder headers = new Headers.Builder().set("Accept-Encoding", "identity");
+        if (cached != null) previous.applyConditionalHeaders(headers, url);
+        Request request = new Request.Builder().url(url).headers(headers.build()).build();
+        OkHttpClient transport = client(context).newBuilder().callTimeout(timeout, TimeUnit.MILLISECONDS).build();
+        // OkUrlFactory installs its own interceptors. Keep this client's redirect checks active.
+        try (Response response = transport.newCall(request).execute()) {
+            int status = response.code();
             if (status == HttpURLConnection.HTTP_NOT_MODIFIED && cached != null) {
                 prefs.edit().putLong(checkedKey, System.currentTimeMillis()).apply();
                 return cached;
             }
             if (status != HttpURLConnection.HTTP_OK) throw new IOException("官方插件下载失败，HTTP " + status);
-            RemoteFileMetadata remote = RemoteFileMetadata.fromResponse(connection, url);
+            RemoteFileMetadata remote = RemoteFileMetadata.fromResponse(response, url);
             if (remote.contentLength > InstalledPlugins.LIMIT) throw new IOException("插件文件过大");
             if (cached != null && previous.matchesRemote(remote, cached)) {
                 prefs.edit().putLong(checkedKey, System.currentTimeMillis()).apply();
                 return cached;
             }
-            try (InputStream in = connection.getInputStream()) {
-                return saveJar(in, remote, directory, id, prefs, checkedKey);
-            }
-        } finally {
-            connection.disconnect();
+            ResponseBody body = response.body();
+            if (body == null) throw new IOException("官方插件响应没有文件内容");
+            return saveJar(body.byteStream(), remote, directory, id, prefs, checkedKey);
         }
     }
 

@@ -5,12 +5,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.LruCache;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import java.io.*;
+import java.lang.reflect.Constructor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
@@ -30,10 +32,46 @@ final class JarChannelRuntime {
         PlaybackReport(Object session,Bundle values){this.session=session;this.values=new Bundle(values);}
     }
     private interface PluginHost extends ChannelPlugin.PlayerUiHost, ChannelPlugin.PlaybackHost { }
+    private static final class PreparedPlugin {
+        final ClassLoader loader;
+        final Constructor<? extends ChannelPlugin> constructor;
+        final boolean blockHostChannelClick;
+
+        PreparedPlugin(Context context, File jar, String installedId) throws Exception {
+            JSONObject info = InstalledPlugins.metadata(jar, installedId);
+            String entry = info.getString("entry");
+            ClassLoader candidate;
+            Constructor<? extends ChannelPlugin> resolved;
+            try {
+                candidate = InstalledPlugins.loader(context, jar);
+                resolved = entryConstructor(candidate, entry);
+            } catch (IOException | ClassNotFoundException | LinkageError error) {
+                if (Build.VERSION.SDK_INT >= 26) throw error;
+                AppLog.w("JarChannel", "Unable to load plugin with the original DEX cache", error);
+                // Older Android can lose access to optimized DEX while the JAR remains valid.
+                try {
+                    candidate = InstalledPlugins.channelRecoveryLoader(context, jar);
+                    resolved = entryConstructor(candidate, entry);
+                } catch (IOException | ClassNotFoundException | LinkageError retryError) {
+                    throw new IOException("无法载入插件，请检查电视存储空间后重新进入频道", retryError);
+                }
+            }
+            loader = candidate;
+            constructor = resolved;
+            blockHostChannelClick = info.optBoolean("blockHostChannelClick", false);
+        }
+
+        private static Constructor<? extends ChannelPlugin> entryConstructor(ClassLoader loader, String entry)
+                throws ClassNotFoundException, NoSuchMethodException {
+            return loader.loadClass(entry).asSubclass(ChannelPlugin.class).getConstructor();
+        }
+    }
+
     private final Context context;
     private final FrameLayout root;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final LruCache<String, PreparedPlugin> preparedReleases = new LruCache<>(3);
     private ChannelPlugin plugin;
     private View view;
     private boolean playingVod;
@@ -60,15 +98,13 @@ final class JarChannelRuntime {
                 JarChannelSource spec=new JarChannelSource(source);
                 File jar=spec.installed.isEmpty() ? download(spec) : InstalledPlugins.installed(context,spec.installed);
                 if (jar==null) throw new IOException("本机未找到该频道插件，请重新导入插件订阅");
-                JSONObject info=InstalledPlugins.metadata(jar,spec.installed);
-                ClassLoader loader=InstalledPlugins.loader(context,jar);
-                Class<? extends ChannelPlugin> type=loader.loadClass(info.getString("entry")).asSubclass(ChannelPlugin.class);
+                PreparedPlugin prepared = preparePlugin(spec, jar);
                 main.post(()->{
                     if(destroyed||token!=generation||!callback.current())return;
                     ChannelPlugin incoming=null;
                     try {
-                        incoming=type.getConstructor().newInstance();
-                        View content=incoming.create(context,loader,spec.config,new PluginHost(){
+                        incoming=prepared.constructor.newInstance();
+                        View content=incoming.create(context,prepared.loader,spec.config,new PluginHost(){
                             public ChannelPlugin.PlayerUi createPlayerUi(ChannelPlugin.PlayerControls playback) {
                                 if (!(context instanceof android.app.Activity))
                                     throw new IllegalStateException("播放控件需要 Activity");
@@ -159,7 +195,7 @@ final class JarChannelRuntime {
                         });
                         if(content==null||content.getParent()!=null)throw new IOException("插件界面无效");
                         plugin=incoming;view=content;
-                        blockHostChannelClick=info.optBoolean("blockHostChannelClick",false);
+                        blockHostChannelClick=prepared.blockHostChannelClick;
                         // Above media/artwork/browser, below subtitle, HUD and channel menus.
                         root.addView(content,Math.min(3,root.getChildCount()),new FrameLayout.LayoutParams(-1,-1));
                         if (incoming instanceof ChannelPlugin.NativePage) hideHostVideo(true);
@@ -179,6 +215,19 @@ final class JarChannelRuntime {
             }
         });
     }
+
+    private PreparedPlugin preparePlugin(JarChannelSource spec, File jar) throws Exception {
+        if (!OfficialJarRelease.matches(spec.url)) return new PreparedPlugin(context, jar, spec.installed);
+        // The verified release filename contains its digest. A release update gets a new path.
+        String path = jar.getAbsolutePath();
+        PreparedPlugin prepared = preparedReleases.get(path);
+        if (prepared == null) {
+            prepared = new PreparedPlugin(context, jar, spec.installed);
+            preparedReleases.put(path, prepared);
+        }
+        return prepared;
+    }
+
     void update(long position,boolean playing) {
         if(callback!=null&&!callback.current()){close();return;}
         if(plugin!=null)try{plugin.update(position,playing);}catch(Throwable error){xiao.bu.tv.AppLog.w("JarChannel","Plugin update",error);close();}
@@ -196,7 +245,7 @@ final class JarChannelRuntime {
         if(view!=null){root.removeView(view);view=null;}
         if(plugin!=null){try{plugin.dispose();}catch(Throwable error){xiao.bu.tv.AppLog.w("JarChannel","Plugin dispose",error);}plugin=null;}
     }
-    void destroy(){destroyed=true;close();worker.shutdownNow();}
+    void destroy(){destroyed=true;close();worker.shutdownNow();preparedReleases.evictAll();}
     boolean fileResult(int request,int result,android.content.Intent data){return filePicker.result(request,result,data);}
     void configure(String resolution,float scale){this.resolution=resolution;pageScale=scale;applyBrowser();}
     private void applyBrowser(){

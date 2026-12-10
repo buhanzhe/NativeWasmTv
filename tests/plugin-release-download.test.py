@@ -24,7 +24,9 @@ final class GithubProxy {
     static final String SHORT = "https://short.test/plugin.jar";
     static final String WRONG = "https://wrong.test/plugin.jar";
     static final List<String> accepted = new ArrayList<>(), rejected = new ArrayList<>();
+    static boolean enabled = true;
 
+    static boolean isEnabled() { return enabled; }
     static String[] candidates(String url) { return new String[]{SHORT, WRONG, SHORT, url}; }
     static String[] candidates(String url, boolean includeRecentFailures) {
         if (!includeRecentFailures) throw new AssertionError("Release download omitted recently failed routes");
@@ -45,11 +47,13 @@ final class NetworkClient {
     static final List<String> tried = new ArrayList<>();
     static final List<String> closed = new ArrayList<>();
     static final List<Integer> budgets = new ArrayList<>();
+    static String contentsAccept;
     static String slowRoute;
 
     static HttpURLConnection openBounded(URL url, int timeout, boolean http1) {
-        if (!http1 || timeout <= 0 || timeout > 15000) throw new AssertionError("Unbounded plugin transport");
         String address = url.toString();
+        int limit = address.startsWith("https://raw.githubusercontent.com/") ? 32000 : 15000;
+        if (!http1 || timeout <= 0 || timeout > limit) throw new AssertionError("Unbounded plugin transport");
         tried.add(address);
         budgets.add(timeout);
         byte[] data = responses.get(address);
@@ -58,6 +62,9 @@ final class NetworkClient {
             public void connect() { }
             public boolean usingProxy() { return false; }
             public void disconnect() { closed.add(address); }
+            public void setRequestProperty(String name, String value) {
+                if (address.startsWith("https://api.github.com/") && "Accept".equals(name)) contentsAccept = value;
+            }
             public int getResponseCode() { return data != null || slow ? 200 : 503; }
             public int getContentLength() { return -1; }
             public InputStream getInputStream() {
@@ -76,6 +83,7 @@ final class NetworkClient {
         tried.clear();
         closed.clear();
         budgets.clear();
+        contentsAccept = null;
         GithubProxy.accepted.clear();
         GithubProxy.rejected.clear();
     }
@@ -90,7 +98,7 @@ public final class ReleaseTransferCheck {
         NetworkClient.responses.put(GithubProxy.SHORT, new byte[]{1, 2, 3});
         NetworkClient.responses.put(GithubProxy.WRONG, new byte[]{1, 2, 3, 5});
         NetworkClient.responses.put(official, correct);
-        RadioUiCatalog.downloadVerifiedRelease(official, staging, correct.length, sha);
+        RadioUiCatalog.downloadVerifiedRelease(official, null, null, staging, correct.length, sha);
         List<String> expected = Arrays.asList(GithubProxy.SHORT, GithubProxy.WRONG, official);
         if (!NetworkClient.tried.equals(expected) || !NetworkClient.closed.equals(expected)
                 || !GithubProxy.rejected.equals(expected.subList(0, 2))
@@ -102,7 +110,7 @@ public final class ReleaseTransferCheck {
         NetworkClient.resetAttempts();
         NetworkClient.responses.remove(official);
         try {
-            RadioUiCatalog.downloadVerifiedRelease(official, staging, correct.length, sha);
+            RadioUiCatalog.downloadVerifiedRelease(official, null, null, staging, correct.length, sha);
             throw new AssertionError("All invalid routes must fail the download");
         } catch (IOException expectedFailure) {
             if (!NetworkClient.tried.equals(expected) || !NetworkClient.closed.equals(expected)
@@ -116,7 +124,7 @@ public final class ReleaseTransferCheck {
         byte[] large = new byte[1024 * 1024];
         Arrays.fill(large, (byte) 0xAB);
         NetworkClient.responses.put(GithubProxy.WRONG, large);
-        RadioUiCatalog.downloadVerifiedRelease(official, staging, large.length, ByteString.of(large).sha256().hex());
+        RadioUiCatalog.downloadVerifiedRelease(official, null, null, staging, large.length, ByteString.of(large).sha256().hex());
         List<String> failover = Arrays.asList(GithubProxy.SHORT, GithubProxy.WRONG);
         if (!NetworkClient.tried.equals(failover) || !NetworkClient.closed.equals(failover)
                 || !NetworkClient.budgets.equals(Arrays.asList(15000, 15000))
@@ -126,6 +134,32 @@ public final class ReleaseTransferCheck {
             throw new AssertionError("A full timeout on the first mirror must leave a full attempt for the second");
         }
         System.out.println("PASS release transfers: short and corrupt responses, complete timeout failover, verified bytes and closed connections");
+
+        String contents = "https://api.github.com/repos/buhanzhe/ntv-plugin/contents/plugins/tvbox/dist/tvbox.jar?ref=commit";
+        String source = "https://raw.githubusercontent.com/buhanzhe/ntv-plugin/commit/plugins/tvbox/dist/tvbox.jar";
+        NetworkClient.resetAttempts();
+        NetworkClient.slowRoute = null;
+        NetworkClient.responses.put(source, correct);
+        GithubProxy.enabled = false;
+        RadioUiCatalog.downloadVerifiedRelease(official, contents, source, staging, correct.length, sha);
+        if (!NetworkClient.tried.equals(Arrays.asList(contents, source))
+                || !"application/vnd.github.raw+json".equals(NetworkClient.contentsAccept)
+                || !Arrays.equals(correct, Files.readAllBytes(staging.toPath()))) {
+            throw new AssertionError("Unaccelerated download must use both official repository routes when needed");
+        }
+
+        NetworkClient.resetAttempts();
+        GithubProxy.enabled = true;
+        NetworkClient.responses.put(contents, new byte[] {5, 4, 3, 2});
+        NetworkClient.responses.put(GithubProxy.WRONG, correct);
+        RadioUiCatalog.downloadVerifiedRelease(official, contents, source, staging, correct.length, sha);
+        if (!NetworkClient.tried.equals(Arrays.asList(contents, GithubProxy.SHORT, GithubProxy.WRONG))
+                || !GithubProxy.rejected.equals(Arrays.asList(contents, GithubProxy.SHORT))
+                || !GithubProxy.accepted.equals(Collections.singletonList(GithubProxy.WRONG))
+                || !Arrays.equals(correct, Files.readAllBytes(staging.toPath()))) {
+            throw new AssertionError("A bad repository response must fall through without being cached");
+        }
+        System.out.println("PASS exact repository backup with acceleration off and fallback after a hash mismatch");
     }
 }
 """
