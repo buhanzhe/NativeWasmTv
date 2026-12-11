@@ -708,11 +708,36 @@ test('browser-first merge downloads directly with no receiver fetch on success',
   assert.equal(calls,1);assert.equal(b.requests.length,before+1);
 });
 
+test('HTML channel URLs try the TV first and keep the phone route on failure', () => {
+  const b=browser('channels'),c=b.context;
+  const source={location:'http://example.com/my.html?list=1#radio',name:'测试来源'};
+  const playlist='央视频,#genre#\nCCTV-1,webview://https://example.com/watch?id=1';
+  let result;
+  c.requestPlaylistText(source,(error,text)=>{assert.ifError(error);result=c.parsePlaylistOnPhone(text,source);},true);
+  let receiver=b.requests.at(-1);
+  assert.equal(receiver.url,'/api/playlist/source?location='+encodeURIComponent(source.location));
+  receiver.readyState=4;receiver.status=200;receiver.responseText=playlist;receiver.onreadystatechange();
+  assert.equal(result.entries.length,1);
+  assert.equal(result.entries[0].group,'央视频');
+  const count=b.requests.length;
+  b.runTimers(5000);
+  assert.equal(b.requests.length,count);
+
+  let fallback;
+  c.requestPlaylistText(source,(error,text)=>{assert.ifError(error);fallback=text;},true);
+  receiver=b.requests.at(-1);
+  receiver.respond({message:'电视网络超时'},503);
+  const phone=b.requests.at(-1);
+  assert.equal(phone.url,source.location);
+  phone.readyState=4;phone.status=200;phone.responseText=playlist;phone.onreadystatechange();
+  assert.equal(fallback,playlist);
+});
+
 test('UTF-8 playlist text served as HTML decodes on both browser fetch routes', () => {
-  const source={location:'http://example.com/my.html',name:'测试来源'};
   const playlist='央视,#genre#\r\n\r\n综合,webview://https://example.com/watch?pid=1';
   for (const direct of [true,false]) {
     const b=browser('channels'),c=b.context;
+    const source={location:direct?'http://example.com/channels.txt':'http://example.com/my.html',name:'测试来源'};
     let received;
     c.requestPlaylistText(source,(error,text)=>{assert.ifError(error);received=text;},direct);
     if (!direct) b.runTimers(5000);

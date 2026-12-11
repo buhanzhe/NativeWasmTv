@@ -764,6 +764,10 @@ function requestPlaylistText(source, done, browserFirst, sharedDeadline) {
       + "\n" + source.location + "\n");
     return;
   }
+  // A TXT playlist served at an HTML URL often has no CORS permission.
+  // Read it through the TV first and keep the phone route as a fallback.
+  if (browserFirst === true && /\.html?$/i.test(source.location.split(/[?#]/, 1)[0]))
+    browserFirst = false;
   if (browserFirst === true && /^https?:\/\//i.test(source.location)) {
     var phone = new XMLHttpRequest(), phoneDone = false, end = Date.now() + 25000;
     function phoneComplete(error) {
