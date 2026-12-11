@@ -180,6 +180,14 @@ final class OfficialJarRelease {
 
     private static ReleaseArtifact releaseArtifact(String url) {
         // Published channel artifacts and the repository commits containing the same bytes.
+        String v110 = DOWNLOAD_PREFIX + "v1.1.0/";
+        String v110Ref = "e542c7ed787fa31212adcba9593e99bfd3f8ea87";
+        if (url.equals(v110 + "tvbox.jar"))
+            return new ReleaseArtifact(3786444, "751d7355f9f9afae3e221db981fc561b520535c086251ddd7a3aef08d1fc62a6", v110Ref);
+        if (url.equals(v110 + "bl.jar"))
+            return new ReleaseArtifact(724099, "e442444512c1dfd8a3ffe82cd597f4879dbc2f2474ecf3c6e7e570202c00024e", v110Ref);
+        if (url.equals(v110 + "file-browser.jar"))
+            return new ReleaseArtifact(402340, "6127800ee9abdcf5321a9638234f205802dbf6a903a2853814ad014a55682c14", v110Ref);
         String current = DOWNLOAD_PREFIX + "v1.0.8/";
         String currentRef = "95a8a14328adc10a0f62a95b887a001ca1e1b672";
         if (url.equals(current + "tvbox.jar"))
