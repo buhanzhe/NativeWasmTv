@@ -367,12 +367,14 @@ function renderPlaylistSources() {
       this._source.location = this.value;
       this._source._status = "";
       this._source._kind = "";
+      updatePlaylistPreview(this._preview, this.value);
     };
     location.onchange = function () {
       var problem = playlistAddressProblem(this.value, true);
       this._source._status = problem ? playlistFormatError(this._source, 0, this.value, problem).message : "等待刷新";
       this._source._kind = problem ? "bad" : "";
-      renderPlaylistSources();
+      this._statusLabel.textContent = this._source.enabled === false ? "已关闭" : this._source._status;
+      this._item.className = "source-item" + (problem ? " bad" : "");
     };
     var file = document.createElement("button");
     file.type = "button";
@@ -390,11 +392,22 @@ function renderPlaylistSources() {
     row.appendChild(file);
     var status = document.createElement("div");
     status.className = "source-state";
-    status.textContent =
-      source.enabled === false ? "已关闭" : source._status || "待刷新";
+    var statusLabel = document.createElement("span");
+    statusLabel.textContent = source.enabled === false ? "已关闭" : source._status || "待刷新";
+    status.appendChild(statusLabel);
+    location._statusLabel = statusLabel;
+    location._item = item;
     item.appendChild(head);
     if (source._editing) {
       item.appendChild(row);
+      var preview = document.createElement("a");
+      preview.className = "source-preview";
+      preview.textContent = "预览原文";
+      preview.target = "_blank";
+      preview.rel = "noopener noreferrer";
+      location._preview = preview;
+      updatePlaylistPreview(preview, location.value);
+      status.appendChild(preview);
     }
     item.appendChild(status);
     list.appendChild(item);
@@ -724,6 +737,27 @@ function githubProxySourceUrl(value) {
   return routes.length ? routes[0].url : value;
 }
 
+function playlistSourceUrl(location) {
+  return "/api/playlist/source?location=" + encodeURIComponent(location);
+}
+
+function updatePlaylistPreview(link, value) {
+  if (!link) return;
+  var url = value.trim();
+  link.hidden = mergeBusy || !/^https?:\/\//i.test(url) || !!playlistAddressProblem(url, true);
+  if (link.hidden) link.removeAttribute("href");
+  else link.setAttribute("href", playlistSourceUrl(url));
+}
+
+function setRemotePlaylistEncoding(request) {
+  if (request.readyState !== 2 || typeof request.overrideMimeType !== "function") return;
+  var type = request.getResponseHeader("Content-Type") || "";
+  // Some hosts serve a UTF-8 TXT playlist as an HTML page without a charset.
+  if (/^\s*text\/html\s*(?:;|$)/i.test(type) && !/;\s*charset\s*=/i.test(type)) {
+    request.overrideMimeType("text/plain; charset=UTF-8");
+  }
+}
+
 function requestPlaylistText(source, done, browserFirst, sharedDeadline) {
   if (isDirectLiveSource(source.location)) {
     done(null, "#EXTM3U\n#EXTINF:-1," + String(source.name || "直播频道").replace(/[\r\n]/g, " ")
@@ -746,6 +780,7 @@ function requestPlaylistText(source, done, browserFirst, sharedDeadline) {
       phone.open("GET", source.location, true);
       phone.timeout = 8000;
       phone.onreadystatechange = function () {
+        setRemotePlaylistEncoding(phone);
         if (phone.readyState === 4 && phone.status) phoneComplete(phone.status >= 200 && phone.status < 300
           ? null : new Error("读取失败：HTTP " + phone.status));
       };
@@ -817,6 +852,7 @@ function requestPlaylistText(source, done, browserFirst, sharedDeadline) {
       request.open("GET", route.url, true);
       request.timeout = Math.max(1, Math.min(githubSource ? 8000 : 25000, deadline - Date.now()));
       request.onreadystatechange = function () {
+        setRemotePlaylistEncoding(request);
         if (request.readyState !== 4 || request.status === 0) return;
         complete(request.status >= 200 && request.status < 300
           ? null : new Error("读取失败：HTTP " + request.status));
@@ -837,8 +873,7 @@ function requestPlaylistText(source, done, browserFirst, sharedDeadline) {
     if (browserFirst === "deviceOnly") { finish(error); return; }
     if (!remotePending) nextRemote(remoteError || error);
   }
-  cached.open("GET", "/api/playlist/source?location="
-    + encodeURIComponent(source.location), true);
+  cached.open("GET", playlistSourceUrl(source.location), true);
   // All routes share one 25-second deadline, including phone fallback.
   cached.timeout = Math.max(1, Math.min(githubSource ? 8000 : 25000, deadline - Date.now()));
   cached.onreadystatechange = function () {

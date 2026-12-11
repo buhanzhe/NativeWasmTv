@@ -496,6 +496,30 @@ test('uploaded local playlists refresh through the TV source API and reach the m
   assert.equal(b.requests.some(r=>r.url.startsWith('file:')),false);
 });
 
+test('a playlist preview uses the TV plain-text endpoint and stays clickable when an edited address loses focus', () => {
+  const {context:c}=browser('channels');
+  const location='http://example.com/my.html?list=a%2Bb&name=%E5%A4%AE%E8%A7%86';
+  c.playlistSources=[{id:'html',name:'频道源',location:'',enabled:true,_editing:true}];
+  c.renderPlaylistSources();
+  const list=c.document.getElementById('playlistSources');
+  const [item]=list.children;
+  const input=item.children[1].children[0];
+  const [status,preview]=item.children[2].children;
+  assert.equal(preview.hidden,true);
+  input.value=location;
+  input.oninput();
+  input.onchange();
+  assert.equal(list.children[0],item,'blur must not replace the preview before its click');
+  assert.equal(status.textContent,'等待刷新');
+  assert.equal(preview.hidden,false);
+  assert.equal(preview.target,'_blank');
+  assert.equal(preview.getAttribute('href'),'/api/playlist/source?location='+encodeURIComponent(location));
+  input.value='http://';
+  input.oninput();
+  assert.equal(preview.hidden,true);
+  assert.equal(preview.getAttribute('href'),undefined);
+});
+
 test('file read/upload failures and missing callbacks always end loading and allow retry', () => {
   for(const failure of ['read', 'readTimeout', 'send', 'timeout', 'network', 'abort', 'badJson', 'missingPath', 'http']) {
     const {b,c,reader}=localFileFixture();
@@ -682,6 +706,35 @@ test('browser-first merge downloads directly with no receiver fetch on success',
   const phone=b.requests[b.requests.length-1];assert.equal(phone.url,'https://sub.ottiptv.cc/huyayqk.m3u');
   phone.readyState=4;phone.status=200;phone.responseText='#EXTM3U';phone.onreadystatechange();
   assert.equal(calls,1);assert.equal(b.requests.length,before+1);
+});
+
+test('UTF-8 playlist text served as HTML decodes on both browser fetch routes', () => {
+  const source={location:'http://example.com/my.html',name:'测试来源'};
+  const playlist='央视,#genre#\r\n\r\n综合,webview://https://example.com/watch?pid=1';
+  for (const direct of [true,false]) {
+    const b=browser('channels'),c=b.context;
+    let received;
+    c.requestPlaylistText(source,(error,text)=>{assert.ifError(error);received=text;},direct);
+    if (!direct) b.runTimers(5000);
+    const request=b.requests.at(-1);
+    assert.equal(request.url,source.location);
+    request.getResponseHeader=name=>name==='Content-Type'?'text/html':null;
+    request.overrideMimeType=type=>{request.mimeOverride=type;};
+    request.readyState=2;
+    request.onreadystatechange();
+    assert.equal(request.mimeOverride,'text/plain; charset=UTF-8');
+    request.readyState=4;
+    request.status=200;
+    request.responseText=playlist;
+    request.onreadystatechange();
+    const parsed=c.parsePlaylistOnPhone(received,source);
+    assert.equal(parsed.warningCount,0);
+    assert.equal(parsed.entries[0].group,'央视');
+    assert.equal(parsed.entries[0].name,'综合');
+  }
+  const c=browser('channels').context;
+  c.setRemotePlaylistEncoding({readyState:2,getResponseHeader:()=> 'text/html; charset=GB18030',
+    overrideMimeType:()=>assert.fail('retain a charset explicitly declared by the source')});
 });
 
 test('regional TXT preserves both web channels and all three explicit-port HLS channels', () => {

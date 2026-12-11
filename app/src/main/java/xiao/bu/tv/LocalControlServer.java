@@ -607,7 +607,8 @@ final class LocalControlServer implements Closeable {
         } else if ("GET".equals(method) && "/api/playlist/source".equals(path)) {
             Resource resource = listener.playlistSource(
                     queryParameter(requestTarget, "location"));
-            send(socket, 200, resource.contentType, resource.body);
+            send(socket, 200, resource.contentType, resource.body, "no-store",
+                    "X-Content-Type-Options: nosniff\r\n");
         } else if ("GET".equals(method) && "/api/playlist/channels".equals(path)) {
             send(socket, 200, "application/json; charset=utf-8",
                     listener.playlistChannels(queryParameter(requestTarget, "group")).getBytes("UTF-8"));

@@ -16,6 +16,9 @@
 #channelConfigPage .source-toggle:before{width:22px;height:22px;top:2px;left:2px;box-shadow:0 1px 2px rgba(0,0,0,.12);transition:none;transform:none;-webkit-transform:none}
 #channelConfigPage .source-toggle:checked:before{left:19px;transform:none;-webkit-transform:none}
 #channelConfigPage .source-state{min-height:0;margin:0 0 0 54px;font-size:10px;line-height:1.6;color:#99999f}
+#channelConfigPage .source-preview{display:inline-block;margin-left:12px;padding:4px 0;font-size:12px;color:#007aff}
+#channelConfigPage .source-preview[hidden]{display:none}
+html[data-theme="dark"] #channelConfigPage .source-preview{color:#64adff}
 #channelConfigPage .source-item.good .source-state{color:#65a578}
 #channelConfigPage .source-item.bad .source-state{color:#e35c55}
 #channelConfigPage .source-location-row{display:block;position:relative;margin:8px 0;padding-right:48px}
