@@ -2,6 +2,29 @@
 
 当前版本的统一入口、快速回归与上线回归说明见 [STANDARD_FLOW.md](STANDARD_FLOW.md)。
 
+对比 1.8.2 和当前工作区的首帧、稳定率、CJS 与 Ku9JS 多机十轮测试，见 [播放性能对照](PERFORMANCE.md)。
+
+## 台标、节目单和缓存清理
+
+在仓库根目录执行以下 PowerShell 命令。将 `$serial` 改成目标 ARM 32 位设备的 ADB 序列号。测试仅适用于隔离的模拟器环境，使用独立包名和本机回环地址，无需外网。清理用例只允许在 `xiao.bu.tv.cacheprobe` 中运行。
+
+```powershell
+$serial = $env:ANDROID_SERIAL
+.\gradlew.bat :app:assembleArm32Debug :app:assembleArm32DebugAndroidTest '-PapplicationIdOverride=xiao.bu.tv.cacheprobe' '-PtestRunner=xiao.bu.tv.ChannelUiInstrumentation' -I tools/regression/cache-probe.gradle
+if ($LASTEXITCODE) { throw '测试包编译失败' }
+adb -s $serial install -r app/build/outputs/apk/arm32/debug/app-arm32-debug.apk
+if ($LASTEXITCODE) { throw '安装隔离应用失败' }
+adb -s $serial install -r app/build/outputs/apk/androidTest/arm32/debug/app-arm32-debug-androidTest.apk
+if ($LASTEXITCODE) { throw '安装测试包失败' }
+foreach ($flag in 'logoOnly','cacheOnly','epgOnly') {
+    $result = adb -s $serial shell am instrument -w -e $flag true xiao.bu.tv.cacheprobe.test/xiao.bu.tv.ChannelUiInstrumentation
+    $result
+    if ($LASTEXITCODE -or ($result -join ' ') -notmatch 'CHECKS PASSED') { throw "$flag 失败" }
+}
+```
+
+台标用例检查预取去重、首屏同步显示、过期和损坏图片重取、磁盘复用。清理用例通过管理接口核对确认要求、分类大小、使用中的文件保护和清理后重建。回环源的耗时仅用于同机比较。
+
 # Android 9 与 1.7.0 自动回归
 
 基线是 `1b747a4003e933d56e11c028039011290134b8fb`，其源码标注版本 1.7.0。

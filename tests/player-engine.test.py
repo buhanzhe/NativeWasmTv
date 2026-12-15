@@ -7,6 +7,9 @@ source = (root / 'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text(enc
 start = source.index('    private int systemPlayerMode(')
 end = source.index('\n    private boolean fallbackToSystemCodec', start)
 method = source[start:end]
+dash_start = source.index('    private static boolean useLegacyDash(')
+dash_end = source.index('\n    private static boolean useAndroidMp3Player(', dash_start)
+method += '\n' + source[dash_start:dash_end]
 audio_start=source.index('    private static boolean isExplicitAudioSource(')
 audio_end=source.index('\n    private void prefetchAdjacentArtwork(',audio_start)
 method+='\n'+source[audio_start:audio_end]
@@ -16,10 +19,11 @@ java = '''import java.util.Locale;class PlayerEngineCheck {
  String playerEngine="ijk",decodeMode="auto";int androidMp3FallbackRequestId=-1,playRequestId=1;
  int systemCodecFallbackRequestId=-1;String systemCodecFallbackUrl;
  Boolean hardwareVideoDecoderAvailable=true;boolean continuousTsEnabled;Object catchupProgram;
- static class Proxy {boolean finite;boolean finiteMedia(){return finite;}} Proxy proxy=new Proxy();
+ static class Proxy {boolean finite;String continuousUrl;boolean canStartContinuousTs(String url){return !finite&&url.equals(continuousUrl);}} Proxy proxy=new Proxy();
  boolean isHttpHlsSource(String u){return hls;}
  void availableHardwareDecoderNames(){}
- static class Build {static String CPU_ABI="armeabi-v7a";static class VERSION {static int SDK_INT=16;}static class VERSION_CODES {static final int JELLY_BEAN=16,KITKAT=19;}}
+ static class Build {static String CPU_ABI="armeabi-v7a";static class VERSION {static int SDK_INT=16;}static class VERSION_CODES {static final int ICE_CREAM_SANDWICH_MR1=15,JELLY_BEAN=16,KITKAT=19;}}
+ static class LegacyDashHls {static boolean isManifestUrl(String url){return url!=null&&url.endsWith(".mpd");}}
  static class Channel {boolean radio;Channel(boolean r){radio=r;}}
  boolean hls,mp4,mp3,vision,atmos,cast;
  boolean isNtVCastSource(String u){return cast;}
@@ -28,6 +32,7 @@ java = '''import java.util.Locale;class PlayerEngineCheck {
  boolean useAndroidMp3Player(int s,String u){return mp3&&s<=15;}
  boolean useSystemDolbyVisionPlayer(){return vision;}
  boolean useSystemAtmosPlayer(String u){return atmos;}
+ boolean useContinuousTs(){return continuousTsEnabled&&Build.VERSION.SDK_INT<24;}
  METHOD
  static void eq(int actual,int want){if(actual!=want)throw new AssertionError(actual+" != "+want);}
  public static void main(String[] args){
@@ -71,12 +76,18 @@ java = '''import java.util.Locale;class PlayerEngineCheck {
   a.playRequestId=2;eq(a.systemPlayerMode(tv,url,false),0);
   a.hardwareVideoDecoderAvailable=false;a.cast=true;eq(a.systemPlayerMode(tv,url,false),0);
   a=new PlayerEngineCheck();a.hls=true;a.continuousTsEnabled=true;Build.VERSION.SDK_INT=19;
+  eq(a.systemPlayerMode(tv,url,false),0);
+  a.proxy.continuousUrl=url;
   eq(a.systemPlayerMode(tv,url,false),1);eq(a.systemPlayerMode(radio,url,false),0);
+  Build.VERSION.SDK_INT=25;eq(a.systemPlayerMode(tv,url,false),0);Build.VERSION.SDK_INT=19;
   a.catchupProgram=new Object();eq(a.systemPlayerMode(tv,url,false),0);a.catchupProgram=null;
   a.proxy.finite=true;eq(a.systemPlayerMode(tv,url,false),0);a.proxy.finite=false;
   a.decodeMode="software";eq(a.systemPlayerMode(tv,url,false),0);a.decodeMode="auto";
   eq(a.systemPlayerMode(tv,url,true),0);a.cast=true;eq(a.systemPlayerMode(tv,url,false),0);
   a.cast=false;a.continuousTsEnabled=false;eq(a.systemPlayerMode(tv,url,false),0);
+  a=new PlayerEngineCheck();a.playerEngine="system";
+  Build.VERSION.SDK_INT=15;eq(a.systemPlayerMode(tv,"http://fixture/video.mpd",false),0);
+  Build.VERSION.SDK_INT=19;eq(a.systemPlayerMode(tv,"http://fixture/video.mpd",false),1);
   System.out.println("PASS manual system/IJK, missing hardware, unknown query, stream-bound recovery, explicit software, radio, cast and legacy defaults");
  }
 }'''.replace('METHOD', method)

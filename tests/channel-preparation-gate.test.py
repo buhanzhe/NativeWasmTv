@@ -20,6 +20,7 @@ public class PreparationCheck {
  boolean activeEmbeddedYangshipinResolver;
  int playRequestId=30,freshYangshipinRequestId=-1,warmResultRequest,starts,failures;
  CjsSource activeCjsSource;Proxy proxy=new Proxy();CjsSiteResolver cjsSiteResolver=new CjsSiteResolver();
+ Ku9ScriptResolver ku9ScriptResolver=new Ku9ScriptResolver();String appliedHeaders;
  ChannelNetworkWarmup channelNetworkWarmup;
  static class CjsSource {String url;}
  static class Proxy {int writes;void setWebRequestHeaders(String r,String u,Object x){writes++;}void configureCjsTransformer(String t,String[]a,String[]h){writes++;}}
@@ -28,14 +29,29 @@ public class PreparationCheck {
   static class Result {String referer="",transformer="h5e",url="http://media/live.m3u8";String[]transformerArgs={},mediaHosts={};boolean directDataSource;}
   Callback callback;void cancel(){}void resolve(int id,String n,String p,String q,String s,boolean f,Callback c){callback=c;}
  }
- static class ChannelNetworkWarmup {static class CjsLease{CjsSiteResolver resolver;CjsSiteResolver.Result result;}CjsLease takeCjs(String p,String q,String s,int i,CjsSiteResolver.Callback c){return null;}}
+ static class Ku9ScriptResolver {
+  interface Callback {void onResolved(int id,Result r);void onFailed(int id,String reason);}
+  static class Result {String webViewUrl="",pageScript="",url="http://media/live.m3u8",header;boolean directDataSource,playlistRefresh;}
+  Callback callback;void cancel(){}void resolve(int id,String name,String url,Callback c){callback=c;}
+ }
+ static class ChannelNetworkWarmup {
+  static class CjsLease{CjsSiteResolver resolver;CjsSiteResolver.Result result;}
+  CjsLease takeCjs(String p,String q,String s,int i,CjsSiteResolver.Callback c){return null;}
+  static class Ku9Lease{Ku9ScriptResolver resolver;Ku9ScriptResolver.Result result;}
+  Ku9Lease takeKu9(String url,int id,Ku9ScriptResolver.Callback c){return null;}
+ }
  static class AppLog {static void w(String tag,String message){}}
+ static class TextUtils {static boolean isEmpty(String s){return s==null||s.isEmpty();}}
  static String TAG="test";
  void updateLoadingStatus(String s){}void showChannelBar(String n,String s){}String customSourceStatus(String s){return s;}
  void logSelectedChannelUrl(int i){}boolean refreshYangshipinPlayback(int i,String s){return false;}boolean retryWarmedSource(int i){return false;}
  void handleUnavailableSource(String s,String reason){failures++;}String playbackResolutionMode(){return "high";}
  void startResolvedPlayer(Channel c,String url,boolean direct){starts++;}
+ void applyKu9PlaybackHeaders(Proxy p,Ku9ScriptResolver.Result r){appliedHeaders=r.header;}
+ void openWebSource(Channel c,String url,int id,String script){}
+ void abortChannelSwitchAnimation(){}void recordLoadError(String error){}void hideLoading(){}
  static class CjsPluginRuntime {static boolean supportsSite(String page){return page.contains("cctv.com")||page.contains("yangshipin.cn");}}
+ static class CnrRadioSource {static String stationId(String page){return null;}}
  boolean isWebViewSource(String s){return s!=null&&s.startsWith("webview://");}String webViewPage(String s){return s.substring(10);}
  Channel extractCctvWebChannel(String s){if(s.contains("cctv.com")){Channel c=new Channel("1","cctv1","cctv1",null,null,null,"fhd");c.streamId="cctv1";return c;}return null;}
  static class Channel {
@@ -47,6 +63,7 @@ public class PreparationCheck {
   static Channel findYangshipinChannelByPid(String pid){return known!=null&&pid.equals(known.yangshipinPid)?known:null;}
  }
  String configuredPlaybackUrl(Channel c){return c.url;}
+ boolean ownsChannelPresentation(int id){return id==playRequestId;}
  static String extractYangshipinPid(String url){return url!=null&&(url.matches("[0-9]+")||url.contains("yangshipin.cn"))?url:null;}
  static int checks;static void check(boolean b,String m){checks++;if(!b)throw new AssertionError(m);}
  public static void main(String[]args){
@@ -89,13 +106,23 @@ public class PreparationCheck {
   gate=new ChannelPreparationGate();a.resolveCjsSite(imported,"test",31,gate);
   a.cjsSiteResolver.callback.onFailed(31,"failed");check(a.failures==0,"Failure fallback crossed release barrier");
   gate.open();check(a.failures==1,"Failure result lost");
-  System.out.println("PASS "+checks+" early resolution barrier checks: fast/slow result, duplicate completion, stale selection and failure handoff");
+  gate=new ChannelPreparationGate();a.resolveKu9Source(imported,"http://fixture/js/source.js",31,gate);
+  Ku9ScriptResolver.Callback ku9=a.ku9ScriptResolver.callback;
+  Ku9ScriptResolver.Result initialResult=new Ku9ScriptResolver.Result();initialResult.header="old";
+  Ku9ScriptResolver.Result updatedResult=new Ku9ScriptResolver.Result();updatedResult.header="new";updatedResult.playlistRefresh=true;
+  ku9.onResolved(31,initialResult);ku9.onResolved(31,updatedResult);
+  check(a.starts==1&&a.appliedHeaders==null,"Ku9 started before proxy retirement");
+  gate.open();check(a.starts==2&&"new".equals(a.appliedHeaders),"Deferred playlist did not start with refreshed headers");
+  updatedResult.header="later";ku9.onResolved(31,updatedResult);
+  check(a.starts==2&&"later".equals(a.appliedHeaders),"Ku9 playlist refresh restarted the player or lost headers");
+  System.out.println("PASS "+checks+" early resolution barrier checks: fast/slow result, stale selection, failure handoff and playlist refresh");
  }
  METHODS
 }'''
 java = java.replace('METHODS', method('    private Channel swipeYangshipinTarget(')
                     + method('    private static Channel yangshipinChannelForPid(')
                     + method('    private String selectedCjsPage(')
+                    + method('    private void resolveKu9Source(')
                     + method('    private void resolveCjsSite(final Channel channel, final String pageUrl,\n            final int requestId, final ChannelPreparationGate gate)'))
 jdk = Path(os.environ.get('JAVA_HOME', 'C:/Users/Administrator/.jdks/jbr-17.0.14'))/'bin'
 with tempfile.TemporaryDirectory() as folder:

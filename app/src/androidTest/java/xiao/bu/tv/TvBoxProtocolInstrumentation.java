@@ -29,6 +29,8 @@ public final class TvBoxProtocolInstrumentation extends Instrumentation {
     private String auditUrl;
     private int auditIndex;
     private String auditTitle;
+    private String auditSiteKey, auditJar;
+    private boolean auditCategories, auditMusicGroups;
     private boolean auditProbe, auditPreferences, auditConfigDb, clearConfigDb;
 
     @Override public void onCreate(Bundle args) {
@@ -44,6 +46,10 @@ public final class TvBoxProtocolInstrumentation extends Instrumentation {
         auditUrl = args.getString("auditUrl", "");
         auditIndex = Integer.parseInt(args.getString("auditIndex", "0"));
         auditTitle = args.getString("auditTitle", "");
+        auditSiteKey = args.getString("auditSiteKey", "");
+        auditJar = args.getString("auditJar", "");
+        auditCategories = "1".equals(args.getString("auditCategories", ""));
+        auditMusicGroups = "1".equals(args.getString("auditMusicGroups", ""));
         auditProbe = "1".equals(args.getString("auditProbe", ""));
         clearConfigDb = "1".equals(args.getString("clearConfigDb", ""));
         auditConfigDb = "1".equals(args.getString("auditConfigDb", ""));
@@ -125,7 +131,7 @@ public final class TvBoxProtocolInstrumentation extends Instrumentation {
     /** Read-only real-source audit. Keep identifiers, stream URLs and credentials out of the report. */
     private void auditSite(Context context, Bundle output) throws Exception {
         JSONObject report = new JSONObject().put("index", auditIndex);
-        File jar = InstalledPlugins.installed(context, "tvbox");
+        File jar = auditJar.isEmpty() ? InstalledPlugins.installed(context, "tvbox") : copyAuditJar(context);
         ClassLoader loader = InstalledPlugins.loader(context, jar);
         Class<?> type = loader.loadClass("xiao.bu.channel.tvbox.BoxSource");
         Class<?> httpType = loader.loadClass("xiao.bu.channel.tvbox.BoxHttp");
@@ -152,7 +158,7 @@ public final class TvBoxProtocolInstrumentation extends Instrumentation {
                 report.put("configDbFixture", true);
             }
             List<?> sites = (List<?>) method(type, "sites").invoke(box);
-            Object site = sites.get(auditIndex);
+            Object site = auditSiteKey.isEmpty() ? sites.get(auditIndex) : findAuditSite(sites);
             java.lang.reflect.Field name = site.getClass().getDeclaredField("name");
             name.setAccessible(true);
             report.put("name", name.get(site));
@@ -162,6 +168,19 @@ public final class TvBoxProtocolInstrumentation extends Instrumentation {
             JSONObject home = (JSONObject) method(type, "home").invoke(box);
             org.json.JSONArray categories = home.optJSONArray("class"), items = home.optJSONArray("list");
             report.put("home", items == null ? 0 : items.length()).put("categories", categories == null ? 0 : categories.length());
+            if (auditCategories) {
+                org.json.JSONArray names = new org.json.JSONArray();
+                for (int i = 0; categories != null && i < categories.length(); i++) {
+                    JSONObject row = categories.optJSONObject(i);
+                    if (row != null) names.put(row.optString("type_name"));
+                }
+                JSONObject filters = home.optJSONObject("filters");
+                report.put("categoryNames", names).put("filterCategories", filters == null ? 0 : filters.length());
+                report.put("version", InstalledPlugins.metadata(jar, "tvbox").getInt("version"));
+                if (auditMusicGroups) report.put("musicGroups", auditMusicGroups(type, box, categories));
+                report.put("result", "categories");
+                return;
+            }
             if (items == null || items.length() == 0) {
                 stage = "recommendations";
                 try {
@@ -277,6 +296,56 @@ public final class TvBoxProtocolInstrumentation extends Instrumentation {
             ((java.io.Closeable) box).close();
             output.putString("stream", "SITE " + report + "\n");
         }
+    }
+
+    private Object findAuditSite(List<?> sites) throws Exception {
+        for (Object site : sites) {
+            java.lang.reflect.Field key = site.getClass().getDeclaredField("key");
+            key.setAccessible(true);
+            if (auditSiteKey.equals(key.get(site))) return site;
+        }
+        throw new IOException("Expected site key is absent from the configuration");
+    }
+
+    private JSONObject auditMusicGroups(Class<?> type, Object box, org.json.JSONArray categories) throws Exception {
+        JSONObject groups = new JSONObject();
+        Method category = method(type, "category", String.class, int.class, JSONObject.class);
+        for (int i = 0; categories != null && i < categories.length(); i++) {
+            JSONObject row = categories.optJSONObject(i);
+            if (row == null) continue;
+            String name = row.optString("type_name");
+            if (!name.matches(".*(歌手|歌单|电台|榜单).*") || name.length() > 60) continue;
+            try {
+                JSONObject data = (JSONObject) category.invoke(box, row.getString("type_id"), 1, new JSONObject());
+                org.json.JSONArray list = data.optJSONArray("list"), folders = new org.json.JSONArray();
+                for (int j = 0; list != null && j < list.length(); j++) {
+                    JSONObject item = list.optJSONObject(j);
+                    if (item == null) continue;
+                    String tag = item.optString("vod_tag");
+                    if ("folder".equals(tag) || "cate".equals(tag)) folders.put(item.optString("vod_name"));
+                }
+                groups.put(name, new JSONObject().put("items", list == null ? 0 : list.length())
+                        .put("pages", data.optInt("pagecount", -1)).put("folders", folders));
+            } catch (Exception error) {
+                groups.put(name, new JSONObject().put("error", errorType(error)));
+            }
+        }
+        return groups;
+    }
+
+    private File copyAuditJar(Context context) throws Exception {
+        if (!auditJar.matches("[a-z0-9-]+\\.jar")) throw new IOException("Invalid audit JAR filename");
+        File source = new File(context.getExternalFilesDir(null), auditJar);
+        File copy = new File(context.getCacheDir(), "audit-" + auditJar);
+        if (copy.exists() && !copy.delete()) throw new IOException("Unable to replace audit JAR");
+        try (InputStream in = new java.io.FileInputStream(source);
+                java.io.FileOutputStream out = new java.io.FileOutputStream(copy)) {
+            byte[] buffer = new byte[32768];
+            int count;
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+        }
+        InstalledPlugins.metadata(copy, "tvbox");
+        return copy;
     }
 
     private static String errorType(Throwable error) {

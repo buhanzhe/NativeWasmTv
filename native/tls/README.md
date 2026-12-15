@@ -25,10 +25,10 @@ are required; the application-specific configuration lives in `config.h`.
   and [Android 7 source](https://android.googlesource.com/platform/external/conscrypt/+/android-7.0.0_r1/src/main/native/org_conscrypt_NativeCrypto.cpp).
 - Loaded at the first legacy HTTPS handshake, never in `Application.onCreate`.
 - HTTPS client, TLS 1.2, ECDHE with RSA/ECDSA, AES-GCM/CBC, P-256/P-384/X25519.
+  Servers that require RSA key exchange can use AES-GCM.
   No server, DTLS, PSK, TLS 1.0/1.1/1.3, CLI, or certificate files bundled.
-- The stripped library is 144,856 bytes in the verified NDK r14b build.
-  The added ARM64 library is 181,888 bytes before APK compression; ARM32/x86
-  reuse their existing libraries. No Conscrypt bundle is added.
+- Before APK compression, the stripped libraries are about 142 KiB on ARM32 and
+  186 KiB on x86 and ARM64.
 - Normal 16 KiB TLS records are retained for public-CDN compatibility. Encrypted
   I/O uses one reusable 16 KiB Java buffer per connection. Native state is per
   socket and freed on close; no worker threads or global session cache are added.
@@ -47,10 +47,10 @@ same transport used by Android 4-6. This validates the replacement transport;
 it does not reproduce the original crash on an affected Android 5/6 device.
 
 The native client returns the complete DER certificate chain to Java, then calls
-the supplied `X509TrustManager` before allowing application data. Hostname checking
-remains with the HTTP client. This adapter does **not** change the application's
-existing `TlsCompat` trust-all certificate/hostname policy. Its instrumentation
-test supplies a rejecting trust manager to verify that the adapter honors rejection.
+the supplied `X509TrustManager` before allowing application data. The HTTP client
+checks the hostname when certificate validation is enabled in browser settings.
+The instrumentation test supplies a rejecting trust manager to verify that the
+adapter honors rejection.
 
 The underlying Java socket is closed before waiting for the engine lock, allowing
 cancellation to interrupt a blocking handshake/read. Socket timeout exceptions

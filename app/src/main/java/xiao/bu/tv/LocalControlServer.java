@@ -36,6 +36,7 @@ final class LocalControlServer implements Closeable {
         String multimediaControl(JSONObject request) throws Exception;
 
         String stateJson(String view);
+        default String systemCache(boolean clear) throws Exception { throw new IOException("不支持缓存管理"); }
         default String channelProbeJson(){return "{}";}
         String catalogJson();
         String playbackJson();
@@ -505,6 +506,12 @@ final class LocalControlServer implements Closeable {
             send(socket, 200, "application/json; charset=utf-8",
                     listener.stateJson(queryParameter(requestTarget, "view"))
                             .getBytes("UTF-8"));
+        } else if ("/api/system/cache".equals(path) && ("GET".equals(method) || "POST".equals(method))) {
+            boolean clear = "POST".equals(method);
+            if (clear && (body == null || body.length == 0
+                    || !new JSONObject(new String(body, "UTF-8")).optBoolean("confirm", false)))
+                throw new ControlRequestException(400, "请先确认清理缓存");
+            send(socket, 200, "application/json; charset=utf-8", listener.systemCache(clear).getBytes("UTF-8"));
         } else if ("GET".equals(method) && "/api/channels/probe".equals(path)) {
             send(socket,200,"application/json; charset=utf-8",listener.channelProbeJson().getBytes("UTF-8"));
         } else if ("GET".equals(method) && "/api/logs".equals(path)) {

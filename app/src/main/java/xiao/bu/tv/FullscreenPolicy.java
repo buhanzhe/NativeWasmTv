@@ -1,30 +1,72 @@
 package xiao.bu.tv;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.view.View;
 
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /** Keep status bars hidden; use device defaults unless the user chooses immersive startup. */
 final class FullscreenPolicy {
     static final String PREFERENCE = "fullscreen_startup";
+    private static final AtomicBoolean FEATURE_QUERY_STARTED = new AtomicBoolean();
+    private static volatile DeviceFeatures features;
+
+    private static final class DeviceFeatures {
+        final boolean leanback;
+        final boolean television;
+        final boolean touchscreen;
+
+        DeviceFeatures(PackageManager packages) {
+            leanback = packages.hasSystemFeature("android.software.leanback");
+            television = packages.hasSystemFeature("android.hardware.type.television");
+            touchscreen = packages.hasSystemFeature("android.hardware.touchscreen");
+        }
+    }
+
     private FullscreenPolicy() { }
 
+    static void warm(Context context) {
+        if (!FEATURE_QUERY_STARTED.compareAndSet(false, true)) return;
+        Context app = context.getApplicationContext();
+        Thread worker = new Thread(() -> {
+            try {
+                features = new DeviceFeatures(app.getPackageManager());
+            } catch (RuntimeException unavailable) {
+                // Some firmware temporarily loses package service during boot.
+                // Resource configuration remains available for the window policy.
+            }
+        }, "device-features");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     static boolean isEnabled(Context context) {
-        return context.getSharedPreferences(MainActivity.PREFERENCES, Context.MODE_PRIVATE)
-                .getBoolean(PREFERENCE, !isTelevision(context));
+        SharedPreferences preferences = context.getSharedPreferences(MainActivity.PREFERENCES, Context.MODE_PRIVATE);
+        if (preferences.contains(PREFERENCE)) return preferences.getBoolean(PREFERENCE, false);
+        return !isTelevision(context);
+    }
+
+    static boolean hasTelevisionUi(Context context) {
+        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
+        DeviceFeatures known = features;
+        return mode == Configuration.UI_MODE_TYPE_TELEVISION || known != null && known.leanback;
     }
 
     static boolean isTelevision(Context context) {
-        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
-        if (mode == Configuration.UI_MODE_TYPE_TELEVISION
-                || context.getPackageManager().hasSystemFeature("android.software.leanback")
-                || context.getPackageManager().hasSystemFeature("android.hardware.type.television")) return true;
+        if (hasTelevisionUi(context)) return true;
         String identity = (Build.MODEL + " " + Build.DEVICE + " " + Build.PRODUCT)
-                .toLowerCase(java.util.Locale.US);
+                .toLowerCase(Locale.US);
         // Older set-top boxes often report a normal UI mode and a generic model.
-        return identity.contains("tv")
-                || !context.getPackageManager().hasSystemFeature("android.hardware.touchscreen");
+        if (identity.contains("tv")) return true;
+        DeviceFeatures known = features;
+        if (known != null) return known.leanback || known.television || !known.touchscreen;
+        warm(context);
+        return context.getResources().getConfiguration().touchscreen == Configuration.TOUCHSCREEN_NOTOUCH;
     }
 
     static int flags(Context context, boolean layoutBehindBars) {

@@ -27,7 +27,7 @@ html[data-theme="dark"] #channelConfigPage .source-preview{color:#64adff}
 #channelConfigPage .source-file svg{display:block;margin:0 auto;width:16px;height:16px}
 #channelConfigPage .source-file span{display:block;font-size:9px;line-height:12px}
 #channelConfigPage .config-actions{display:table;table-layout:fixed;width:100%;margin:10px 0 0;padding:0;border:0;border-radius:9px;background:#f5f7fb}
-#channelConfigPage .config-actions button{display:table-cell;width:33.33%;min-height:42px;margin:0;padding:8px 2px;border:0;background:transparent;font-size:12px;font-weight:400;white-space:nowrap}
+#channelConfigPage .config-actions button{display:table-cell;width:25%;min-height:42px;margin:0;padding:8px 2px;border:0;background:transparent;font-size:12px;font-weight:400;white-space:nowrap}
 #channelConfigPage .push-button{min-height:44px;margin-top:12px;padding:11px;border-radius:10px;font-size:14px;font-weight:400}
 #channelConfigPage .config-note{margin:9px 0 0;font-size:11px;line-height:1.65;color:#99999f}
 #channelConfigPage .merge-panel{margin:12px 0 0;padding:11px 12px;border:0;border-radius:9px;background:#f6f7fa}

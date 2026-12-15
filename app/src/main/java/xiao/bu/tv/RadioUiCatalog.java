@@ -99,21 +99,25 @@ final class RadioUiCatalog {
         int timeoutMs = 2 * attemptMs + 2000;
         if (routes.size() == 1) attemptMs = timeoutMs;
         download(routes.toArray(new String[0]), bytes, timeoutMs, attemptMs, true, input -> {
-            MessageDigest digest;
-            try {
-                digest = MessageDigest.getInstance("SHA-256");
-            } catch (NoSuchAlgorithmException error) {
-                throw new IOException("无法校验插件 SHA-256", error);
-            }
-            try (FileOutputStream output = new FileOutputStream(target)) {
-                if (copy(new DigestInputStream(input, digest), output, bytes) != bytes)
-                    throw new IOException("插件文件大小与发布清单不一致");
-                if (!sha.equals(ByteString.of(digest.digest()).hex()))
-                    throw new IOException("插件 SHA-256 校验失败");
-                output.getFD().sync();
-            }
+            saveVerified(input, target, bytes, sha);
             return null;
         });
+    }
+
+    static void saveVerified(InputStream input, File target, int bytes, String sha) throws IOException {
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException error) {
+            throw new IOException("无法校验插件 SHA-256", error);
+        }
+        try (FileOutputStream output = new FileOutputStream(target)) {
+            if (copy(new DigestInputStream(input, digest), output, bytes) != bytes)
+                throw new IOException("插件文件大小与发布清单不一致");
+            if (!sha.equals(ByteString.of(digest.digest()).hex()))
+                throw new IOException("插件 SHA-256 校验失败");
+            output.getFD().sync();
+        }
     }
 
     private interface Transfer<T> { T receive(InputStream input) throws IOException; }

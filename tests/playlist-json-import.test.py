@@ -37,6 +37,13 @@ class Check {
    catch(ControlRequestException expected){ok(expected.status==400);}
   }
   Channel c=JsonChannelPlaylist.parse(new JSONArray().put(row()),"https://example.com/list")[0].channels[0];
+  String document=new JSONObject().put("channels",new JSONArray().put(row())).toString();
+  ok(JsonChannelPlaylist.isDocument("  "+document+"\n"));
+  ok(JsonChannelPlaylist.parseDocument(document,"https://example.com/list")[0].channels[0].urls.length==2);
+  String singleUrl=new JSONArray().put(new JSONObject().put("name","电台").put("url","webview://https://m.cnr.cn/#/radio?index=1&id=2")).toString();
+  ok(JsonChannelPlaylist.parseDocument(singleUrl,"")[0].channels[0].urls[0].endsWith("index=1&id=2"));
+  ok(!JsonChannelPlaylist.isDocument("[珠江]综合,https://example.com/live.m3u8"));
+  try{JsonChannelPlaylist.parseDocument("{\"plugins\":[]}","");throw new AssertionError();}catch(ControlRequestException expected){ok(expected.status==400);}
   String local="file:///storage/sdcard/0s9/AV/ars3.mp4", other="file:///storage/sdcard/0s9/AV/ARS3.mp4";
   ok(JsonChannelPlaylist.parse(new JSONArray().put(row().put("urls",new JSONArray().put(local).put(other))),"")[0].channels[0].urls.length==2);
   ok(!Channel.sameSourceUrl(local,other));

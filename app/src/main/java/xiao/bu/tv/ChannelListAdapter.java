@@ -37,7 +37,13 @@ final class ChannelListAdapter extends BaseAdapter implements xiao.bu.tv.skin.Sh
     public float leadingWidth(){return showLogos?64f:0f;}
     void setShowLogos(boolean enabled){if(showLogos==enabled)return;showLogos=enabled;if(!enabled&&logos!=null)logos.cancelPending();notifyDataSetChanged();}
     void close(){if(logos!=null)logos.close();}
-    void setLogosActive(boolean active){if(logosActive==active)return;logosActive=active;if(!active&&logos!=null)logos.cancelPending();if(active)notifyDataSetChanged();}
+    void setLogosActive(boolean active){if(logosActive==active)return;logosActive=active;if(!active&&logos!=null)logos.cancelVisible();if(active)notifyDataSetChanged();}
+    void prepareLogos(int group, int selected) {
+        if (!showLogos || epgManager != null && epgManager.isLoading()) return;
+        if (logos == null) logos = new ChannelLogoLoader();
+        logos.prepare(inflater.getContext(), ChannelCatalog.GROUPS, epgManager, group, selected);
+    }
+    void clearLogos() { if (logos != null) logos.reset(); }
     private void bindLogo(ImageView view,Channel channel){
         if(!showLogos){if(logos!=null)logos.clear(view);else view.setVisibility(View.GONE);return;}
         if(!logosActive){if(logos!=null)logos.clear(view);view.setVisibility(View.INVISIBLE);return;}

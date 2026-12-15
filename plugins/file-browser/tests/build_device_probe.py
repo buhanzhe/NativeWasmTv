@@ -22,7 +22,8 @@ manifest.write_text('''<manifest xmlns:android="http://schemas.android.com/apk/r
 </manifest>''',encoding='utf-8')
 classes=OUT/'classes';classes.mkdir(exist_ok=True)
 subprocess.run([str(JAVA/'javac.exe'),'-source','8','-target','8','-encoding','UTF-8','-cp',str(ANDROID),'-d',str(classes),
-    str(ROOT/'app/src/main/java/xiao/bu/tv/jar/ChannelPlugin.java'),*map(str,Path(__file__).with_name('device').glob('*.java'))],check=True)
+    str(ROOT/'app/src/main/java/xiao/bu/tv/jar/ChannelPlugin.java'),
+    str(ROOT/'app/src/main/java/xiao/bu/tv/ChannelFilePicker.java'),*map(str,Path(__file__).with_name('device').glob('*.java'))],check=True)
 code=OUT/'code.jar'
 with zipfile.ZipFile(code,'w') as z:
     for file in classes.rglob('*.class'):z.write(file,file.relative_to(classes).as_posix())

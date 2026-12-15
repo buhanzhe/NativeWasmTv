@@ -1,33 +1,54 @@
 package com.tvbus.engine;
 import android.content.Context;
+import android.util.Log;
 /** JNI bridge only. Native engine is downloaded on demand, never bundled. */
 public final class TVCore {
  private long handle;
  private Listener listener;
  private int playPort=8902;
  public TVCore(String path) { System.load(path); handle=initialise(); if(handle==0||handle==-1)throw new IllegalStateException("TVBus initialise failed"); }
- private void optional(String name,Runnable setter) {
-  try { setter.run(); } catch (Throwable error) { xiao.bu.tv.AppLog.w("TvbusPlugin","Optional native API unavailable: "+name+" ("+error.getClass().getSimpleName()+")"); }
+ private static void optionalFailure(String name, Throwable error) {
+  Log.w("TvbusPlugin", "Optional native API unavailable: " + name, error);
  }
  public void configure() {
-  optional("setServPort",()->setServPort(handle,0));
-  optional("setPlayPort",()->setPlayPort(handle,playPort));
-  optional("setRunningMode",()->setRunningMode(handle,1));
+  // This JNI bridge is loaded in a child class loader. Dalvik can resolve
+  // desugared lambda classes in the parent APK against the wrong TVCore.
+  try { setServPort(handle, 0); } catch (Throwable error) { optionalFailure("setServPort", error); }
+  try { setPlayPort(handle, playPort); } catch (Throwable error) { optionalFailure("setPlayPort", error); }
+  try { setRunningMode(handle, 1); } catch (Throwable error) { optionalFailure("setRunningMode", error); }
  }
  public void settings(org.json.JSONObject core) throws org.json.JSONException {
   playPort=core.optInt("playPort",8902);
   if(playPort<1024||playPort>65535)throw new IllegalArgumentException("Invalid TVBus playback port");
-  String value=core.optString("auth","");if(!value.isEmpty()){final String v=value;optional("setAuthUrl",()->setAuthUrl(handle,v));}
-  value=core.optString("name","");if(!value.isEmpty()){final String v=value;optional("setUsername",()->setUsername(handle,v));}
-  value=core.optString("pass","");if(!value.isEmpty()){final String v=value;optional("setPassword",()->setPassword(handle,v));}
-  value=core.optString("domain","");if(!value.isEmpty()){final String v=value;optional("setDomainSuffix",()->setDomainSuffix(handle,v));}
-  value=core.optString("broker","");if(!value.isEmpty()){final String v=value;optional("setMKBroker",()->setMKBroker(handle,v));}
+  String value = core.optString("auth", "");
+  if (!value.isEmpty()) {
+   try { setAuthUrl(handle, value); } catch (Throwable error) { optionalFailure("setAuthUrl", error); }
+  }
+  value = core.optString("name", "");
+  if (!value.isEmpty()) {
+   try { setUsername(handle, value); } catch (Throwable error) { optionalFailure("setUsername", error); }
+  }
+  value = core.optString("pass", "");
+  if (!value.isEmpty()) {
+   try { setPassword(handle, value); } catch (Throwable error) { optionalFailure("setPassword", error); }
+  }
+  value = core.optString("domain", "");
+  if (!value.isEmpty()) {
+   try { setDomainSuffix(handle, value); } catch (Throwable error) { optionalFailure("setDomainSuffix", error); }
+  }
+  value = core.optString("broker", "");
+  if (!value.isEmpty()) {
+   try { setMKBroker(handle, value); } catch (Throwable error) { optionalFailure("setMKBroker", error); }
+  }
   org.json.JSONArray options=core.optJSONArray("option");
   if(options!=null)for(int i=0;i<options.length();i++){
    org.json.JSONObject option=options.getJSONObject(i);String key=option.optString("key","");
    org.json.JSONArray values=option.optJSONArray("values");
    if(!key.isEmpty()&&values!=null)for(int j=0;j<values.length();j++){
-    value=values.optString(j,"");if(!value.isEmpty()){final String v=value;optional("setOption",()->setOption(handle,key,v));}
+    value = values.optString(j, "");
+    if (!value.isEmpty()) {
+     try { setOption(handle, key, value); } catch (Throwable error) { optionalFailure("setOption", error); }
+    }
    }
   }
  }

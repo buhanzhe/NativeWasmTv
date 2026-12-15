@@ -1,4 +1,25 @@
 var litePreparseSaving=false;
+var certificatePolicySaving = false;
+
+function saveCertificatePolicy() {
+  if (certificatePolicySaving || !state || !state.settings) return;
+  var toggle = document.getElementById("ignoreCertificateErrors");
+  var ignore = toggle.checked;
+  certificatePolicySaving = true;
+  toggle.disabled = true;
+  api("/api/settings", { ignoreCertificateErrors: ignore }, function (error) {
+    certificatePolicySaving = false;
+    toggle.disabled = false;
+    if (error) {
+      toggle.checked = state.settings.ignoreCertificateErrors !== false;
+      toast(error.message, true);
+      return;
+    }
+    state.settings.ignoreCertificateErrors = ignore;
+    toast("已保存");
+  });
+}
+
 function saveLitePreparse(){
   if(litePreparseSaving)return;
   var toggle=document.getElementById("litePreparseEnabled");litePreparseSaving=true;toggle.disabled=true;
@@ -82,6 +103,11 @@ function saveWebViewSettings(includeScript) {
 }
 function renderPageState() {
   var s = state.settings;
+  var certificateToggle = document.getElementById("ignoreCertificateErrors");
+  if (!certificatePolicySaving) {
+    certificateToggle.checked = s.ignoreCertificateErrors !== false;
+    certificateToggle.disabled = false;
+  }
   document.getElementById("webSourceEngine").value = s.webSourceEngine || s.defaultWebSourceEngine || "system";
   document.getElementById("webSourceEngine").disabled = false;
   var liteSupported = s.liteBrowserSupported === true;

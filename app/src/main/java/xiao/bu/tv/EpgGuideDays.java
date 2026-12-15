@@ -1,6 +1,7 @@
 package xiao.bu.tv;
 
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.List;
 import java.util.TreeSet;
@@ -15,8 +16,24 @@ final class EpgGuideDays {
         for(EpgManager.Program p:programs){
             if(p.stopMillis<=p.startMillis||p.stopMillis<=earliest)continue;
             dates.add(Math.max(earliest,EpgManager.dayStart(p.startMillis)));
+            if (p.startMillis < today && p.stopMillis > today) dates.add(today);
         }
         return Collections.unmodifiableList(new ArrayList<Long>(dates));
     }
+    static long nextDay(long day) {
+        Calendar calendar = Calendar.getInstance();
+        calendar.setTimeInMillis(day);
+        calendar.add(Calendar.DATE, 1);
+        return calendar.getTimeInMillis();
+    }
+
+    static boolean hasProgramsBetween(List<EpgManager.Program> programs, long start, long stop) {
+        for (EpgManager.Program program : programs) {
+            if (program.startMillis >= stop) break;
+            if (program.stopMillis > start) return true;
+        }
+        return false;
+    }
+
     private EpgGuideDays(){}
 }

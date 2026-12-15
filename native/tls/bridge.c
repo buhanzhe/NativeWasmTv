@@ -18,7 +18,7 @@ typedef struct {
     jobject owner; /* local reference, valid only during the current JNI call */
     jbyteArray buffer;
     jmethodID read, write;
-    int suites[9];
+    int suites[11];
 } connection;
 
 static void fail(JNIEnv *env, int code) {
@@ -90,7 +90,9 @@ JNIEXPORT jlong JNICALL Java_xiao_bu_tv_LegacyTlsSocket_nativeCreate(
                                   MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     if (!ret) {
         int n = (*env)->GetArrayLength(env, suites);
-        if (n < 1 || n > 8) { fail(env, MBEDTLS_ERR_SSL_BAD_INPUT_DATA); dispose(env, c); return 0; }
+        if (n < 1 || (size_t)n >= sizeof(c->suites) / sizeof(c->suites[0])) {
+            fail(env, MBEDTLS_ERR_SSL_BAD_INPUT_DATA); dispose(env, c); return 0;
+        }
         for (int i = 0; i < n; i++) {
             jstring suite = (*env)->GetObjectArrayElement(env, suites, i);
             const char *name = (*env)->GetStringUTFChars(env, suite, NULL);

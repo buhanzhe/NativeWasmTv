@@ -12,6 +12,10 @@ class Check{static void ok(boolean b){if(!b)throw new AssertionError();}static E
  ok(EpgGuideDays.available(Arrays.asList(p(yesterday+3600000,yesterday+7200000),one.get(0)),0,now).equals(Arrays.asList(today)));
  ok(EpgGuideDays.available(Arrays.asList(p(yesterday+3600000,yesterday+7200000),one.get(0)),2,now).equals(Arrays.asList(yesterday,today)));
  ok(EpgGuideDays.available(Arrays.asList(p(today-60000,today+60000)),0,now).equals(Arrays.asList(today)));
+ ok(EpgGuideDays.available(Arrays.asList(p(today-60000,today+60000)),2,now).equals(Arrays.asList(yesterday,today)));
+ ok(!EpgGuideDays.hasProgramsBetween(Arrays.asList(p(yesterday,today)),today,tomorrow));
+ ok(!EpgGuideDays.hasProgramsBetween(Arrays.asList(p(tomorrow,tomorrow+60000)),today,tomorrow));
+ ok(EpgGuideDays.hasProgramsBetween(Arrays.asList(p(today-60000,today+60000)),today,tomorrow));
  ok(EpgGuideDays.available(Arrays.asList(p(today+5,today+1)),0,now).isEmpty());ok(EpgGuideDays.available(Collections.<EpgManager.Program>emptyList(),0,now).isEmpty());
  List<EpgManager.Program> week=new ArrayList<EpgManager.Program>();List<Long> expected=new ArrayList<Long>();
  for(int i=6;i>=0;i--){Calendar date=Calendar.getInstance();date.setTimeInMillis(today);date.add(Calendar.DATE,-i);long day=date.getTimeInMillis();expected.add(day);for(int hour=0;hour<24;hour++){Calendar begin=(Calendar)date.clone();begin.set(Calendar.HOUR_OF_DAY,hour);Calendar end=(Calendar)begin.clone();end.add(Calendar.HOUR_OF_DAY,1);week.add(p(begin.getTimeInMillis(),end.getTimeInMillis()));}}

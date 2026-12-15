@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "release": "v1.0.9",
+  "plugins": [
+    {
+      "id": "python",
+      "kind": "python",
+      "artifacts": [
+        {
+          "file": "python-arm32.jar",
+          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.9/python-arm32.jar",
+          "sha256": "a5c4cffc7372af1a8a9bdbb3a1a618adcb1cd5fe9f74114e60d1687cc487b88e",
+          "md5": "b0ce2deaab6a2340928706d936108e46",
+          "bytes": 13822208,
+          "minSdk": 14,
+          "abis": ["armeabi-v7a"]
+        },
+        {
+          "file": "python-arm64.jar",
+          "url": "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.0.9/python-arm64.jar",
+          "sha256": "726b7537bfe91eae0dd3a86d312ea860597225a389c3c852bc38cc7d888cd0f7",
+          "md5": "3e5a512bc9e825b8d11ae08d86924ad1",
+          "bytes": 12395457,
+          "minSdk": 24,
+          "abis": ["arm64-v8a"]
+        }
+      ]
+    }
+  ]
+}

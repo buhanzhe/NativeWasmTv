@@ -6,19 +6,28 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Build;
+import android.os.SystemClock;
 import android.widget.FrameLayout;
 
+import java.io.BufferedReader;
 import java.io.File;
-import java.io.IOException;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.OkHttpClient;
 import xiao.bu.tv.jar.ChannelPlugin;
 
@@ -71,25 +80,29 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
             runOnMainSync(() -> runtime[0] = new JarChannelRuntime(context, new FrameLayout(context)));
             Method download = JarChannelRuntime.class.getDeclaredMethod("download", JarChannelSource.class);
             download.setAccessible(true);
+            Method prepare = JarChannelRuntime.class.getDeclaredMethod("preparePlugin", JarChannelSource.class, File.class);
+            prepare.setAccessible(true);
             String[] ids = {"bl", "tvbox", "file-browser"};
             for (int i = 0; i < ids.length; i++) {
                 JarChannelSource source = new JarChannelSource(groups[0].channels[i].urls[0]);
                 check(source.officialRelease && source.sha == null, "Official release accepted for " + ids[i]);
+                // Keep live revalidation out of the single-worker queue used by the controlled request below.
+                cache.edit().putLong(source.url + ":checked", System.currentTimeMillis()).apply();
                 File jar = (File) download.invoke(runtime[0], source);
                 InstalledPlugins.metadata(jar, ids[i]);
                 RemoteFileMetadata verified = RemoteFileMetadata.fromJson(cache.getString(source.url, ""));
                 check(verified != null && !verified.serverMd5.isEmpty() && verified.serverMd5.equals(verified.localMd5)
                         && verified.matchesLocal(jar), "Server MD5 matches cached JAR for " + ids[i]);
                 check(jar.equals(download.invoke(runtime[0], source)), "Verified JAR is reused for " + ids[i]);
+                check(prepare.invoke(runtime[0], source, jar) == prepare.invoke(runtime[0], source, jar),
+                        "Prepared entry is reused for " + ids[i]);
                 if (i == 1) {
                     String url = source.config.getString("url");
                     check(TVBOX_URL.equals(url), "TVBox URL kept its raw Chinese domain");
                     checkTvBoxConfig(context, jar, url);
                 }
                 if (i == 2) {
-                    cache.edit().remove(source.url + ":checked").apply();
-                    check(jar.equals(download.invoke(runtime[0], source)) && verified.matchesLocal(jar),
-                            "HTTP validators reuse the verified file after refresh");
+                    checkBackgroundRefresh(context, jar, cache);
                 }
                 Bundle check = new Bundle();
                 check.putString("stream", "PASS " + ids[i] + " " + jar.getName() + "\n");
@@ -107,9 +120,9 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
         final String prefix = "https://github.com/buhanzhe/ntv-plugin/releases/download/v1.1.0/";
         final String[] names = {"bl.jar", "tvbox.jar", "file-browser.jar"};
         final String[] hashes = {
-                "e442444512c1dfd8a3ffe82cd597f4879dbc2f2474ecf3c6e7e570202c00024e",
+                "dd3453b5a80aa7545cf8a99815e5d371c7b621036eaa738cd1d4cdfb5b603485",
                 "751d7355f9f9afae3e221db981fc561b520535c086251ddd7a3aef08d1fc62a6",
-                "6127800ee9abdcf5321a9638234f205802dbf6a903a2853814ad014a55682c14"
+                "334aa9f9f9389292ff20f30d16a7b32039eae03b3f2992e5cbc85e65cbd897a3"
         };
         File directory = File.createTempFile("official-v110-", ".test", context.getCacheDir());
         check(directory.delete() && directory.mkdir(), "Create a cold cache for the fallback test");
@@ -160,6 +173,83 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
             File[] files = directory.listFiles();
             if (files != null) for (File file : files) file.delete();
             directory.delete();
+        }
+    }
+
+    private static void checkBackgroundRefresh(Context context, File jar, SharedPreferences cache) throws Exception {
+        String url = "https://github.com/buhanzhe/ntv-plugin/releases/download/cache-test/file-browser.jar";
+        String checkedKey = url + ":checked";
+        File directory = new File(context.getCacheDir(), "official-jar-cache-test");
+        check(directory.isDirectory() || directory.mkdirs(), "Unable to create the test directory");
+        byte[] initial;
+        try (InputStream input = new FileInputStream(jar)) { initial = RadioUiCatalog.read(input, InstalledPlugins.LIMIT); }
+        RemoteFileMetadata previous = new RemoteFileMetadata(url, initial.length, "", "", "\"old\"", 0)
+                .verify(initial, "Test JAR");
+        File cached = new File(directory, "file-browser-" + previous.localMd5 + ".jar");
+        RemoteFileMetadata.writeAtomically(cached, initial, "Test JAR");
+        check(cached.setReadOnly(), "The fixture JAR must be read-only");
+        cache.edit().putString(url, previous.toJson()).remove(checkedKey).commit();
+
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch respond = new CountDownLatch(1);
+        AtomicInteger requests = new AtomicInteger();
+        Field client = OfficialJarRelease.class.getDeclaredField("client");
+        client.setAccessible(true);
+        Object original = client.get(null);
+        byte[] response = ("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                + "Connection: close\r\n\r\n").getBytes("US-ASCII");
+        try (ServerSocket proxy = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            client.set(null, new OkHttpClient.Builder().retryOnConnectionFailure(false)
+                    .proxy(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", proxy.getLocalPort())))
+                    .readTimeout(9, TimeUnit.SECONDS).build());
+            Thread server = new Thread(() -> {
+                while (!proxy.isClosed()) {
+                    try (Socket connection = proxy.accept()) {
+                        connection.setSoTimeout(3000);
+                        BufferedReader request = new BufferedReader(new InputStreamReader(connection.getInputStream(), "US-ASCII"));
+                        String header;
+                        while ((header = request.readLine()) != null && !header.isEmpty()) { }
+                        requests.incrementAndGet();
+                        started.countDown();
+                        if (!respond.await(7, TimeUnit.SECONDS)) return;
+                        connection.getOutputStream().write(response);
+                    } catch (IOException unavailable) {
+                        return;
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+            }, "jar-cache-fixture");
+            server.setDaemon(true);
+            server.start();
+            check(cached.equals(OfficialJarRelease.download(context, url, directory)), "Expired cache returns immediately");
+            check(started.await(5, TimeUnit.SECONDS), "Background refresh started");
+            for (int i = 0; i < 3; i++) {
+                check(cached.equals(OfficialJarRelease.download(context, url, directory)),
+                        "A pending refresh does not block re-entry");
+            }
+            check(requests.get() == 1 && cache.getLong(checkedKey, 0) == 0, "Only one background request is in progress");
+            respond.countDown();
+
+            long deadline = SystemClock.elapsedRealtime() + 5000;
+            while (cache.getLong(checkedKey, 0) == 0 && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(20);
+            check(cache.getLong(checkedKey, 0) > 0 && cached.equals(OfficialJarRelease.download(context, url, directory))
+                    && previous.matchesLocal(cached) && requests.get() == 1, "An unavailable server leaves the cache usable");
+
+            check(cached.setWritable(true), "Unable to prepare the damaged cache fixture");
+            try (FileOutputStream damaged = new FileOutputStream(cached)) { damaged.write(0); }
+            try {
+                OfficialJarRelease.download(context, url, directory);
+                throw new AssertionError("A damaged cache was used");
+            } catch (IOException expected) {
+                check(requests.get() == 2, "A damaged cache triggers a download");
+            }
+        } finally {
+            respond.countDown();
+            client.set(null, original);
+            cache.edit().remove(url).remove(checkedKey).apply();
+            cached.delete();
         }
     }
 

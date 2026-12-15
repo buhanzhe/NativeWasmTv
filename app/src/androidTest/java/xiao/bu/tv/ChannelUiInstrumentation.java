@@ -24,10 +24,12 @@ public final class ChannelUiInstrumentation extends Instrumentation {
     private Throwable failure;
     private boolean epgOnly;
     private boolean logoOnly;
+    private boolean cacheOnly;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         epgOnly = args != null && "true".equals(args.getString("epgOnly"));
         logoOnly = args != null && "true".equals(args.getString("logoOnly"));
+        cacheOnly = args != null && "true".equals(args.getString("cacheOnly"));
         start();
     }
     private static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
@@ -74,7 +76,7 @@ public final class ChannelUiInstrumentation extends Instrumentation {
             @Override public Context getApplicationContext() { return this; }
             @Override public File getCacheDir() { return directory; }
         };
-        final android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(4, 4, android.graphics.Bitmap.Config.ARGB_8888);
+        final android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(248, 120, android.graphics.Bitmap.Config.ARGB_8888);
         bitmap.eraseColor(android.graphics.Color.BLUE);
         java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
         bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
@@ -132,6 +134,54 @@ public final class ChannelUiInstrumentation extends Instrumentation {
             check(disk.read(cacheKey, file.lastModified() - 1L) == null, "Clock rollback extends cache");
             check(disk.fileFor("../频道").getCanonicalFile().getParentFile().equals(file.getCanonicalFile().getParentFile()), "Unsafe cache name");
             pass("PNG cache: cold loader reuses source-specific cache; 24h expiry and corrupt file redownload; cached image displays");
+            int before = requests.get();
+            Channel[] rows = new Channel[141];
+            StringBuilder xml = new StringBuilder("<tv>");
+            for (int i = 0; i < 140; i++) {
+                String id = "fixture" + i;
+                xml.append("<channel id='").append(id).append("'><icon src='").append(url)
+                        .append("?i=").append(i).append("'/></channel>");
+                rows[i] = new Channel("" + i, id, id, "http://example.test", null, null, null, id);
+            }
+            rows[140] = new Channel("141", "同台另一名称", "duplicate", "http://example.test", null, null)
+                    .withLogo(url + "?i=12");
+            EpgManager manager = new EpgManager(context);
+            Method parse = EpgManager.class.getDeclaredMethod("parse", byte[].class);
+            parse.setAccessible(true);
+            Object parsed = parse.invoke(null, (Object)xml.append("</tv>").toString().getBytes("UTF-8"));
+            Object guide = get(manager, "guide");
+            Method merge = EpgManager.class.getDeclaredMethod("mergeGuide", guide.getClass(), guide.getClass());
+            merge.setAccessible(true);
+            merge.invoke(null, guide, parsed);
+            ChannelCatalog.Group[] groups = {new ChannelCatalog.Group("测试", 0, rows)};
+            long began = SystemClock.elapsedRealtime();
+            main(() -> {
+                loader[0].prepare(context, groups, manager, 0, 40);
+                loader[0].cancelVisible();
+            });
+            while (get(loader[0], "sweep") != null && SystemClock.elapsedRealtime() - began < 45000)
+                SystemClock.sleep(20);
+            check(get(loader[0], "sweep") == null, "Background sweep did not finish");
+            check(requests.get() == before + 140, "Logo sweep did not deduplicate: " + (requests.get() - before));
+            for (int i = 0; i < 140; i++)
+                check(disk.fresh(ChannelLogoLoader.cacheKey(context, rows[i].name, manager.logoFor(rows[i])),
+                        System.currentTimeMillis()), "Missing prefetched logo " + i);
+            main(() -> {
+                for (int i = 36; i < 48; i++) {
+                    android.widget.ImageView target = new android.widget.ImageView(context);
+                    loader[0].load(target, rows[i].name, manager.logoFor(rows[i]));
+                    check(target.getDrawable() != null, "First screen bind waited for I/O: " + i);
+                }
+                loader[0].close();
+                loader[0] = new ChannelLogoLoader();
+                loader[0].prepare(context, groups, manager, 0, 40);
+            });
+            long reuse = SystemClock.elapsedRealtime();
+            while (get(loader[0], "sweep") != null && SystemClock.elapsedRealtime() - reuse < 5000)
+                SystemClock.sleep(10);
+            check(get(loader[0], "sweep") == null && requests.get() == before + 140, "Cold disk reuse fetched logos");
+            pass("140 distinct PNGs, 141 rows, closed menu, 12 synchronous first-screen binds; warm "
+                    + (reuse - began) + " ms, cold disk reuse " + (SystemClock.elapsedRealtime() - reuse) + " ms, no refetch");
         } finally {
             main(new Check() { public void run() { if (loader[0] != null) loader[0].close(); }});
             server.close(); peer.join(1000); bitmap.recycle();
@@ -140,6 +190,88 @@ public final class ChannelUiInstrumentation extends Instrumentation {
             if (files != null) for (File file : files) file.delete();
             folder.delete(); directory.delete();
         }
+    }
+
+    private static File fixture(File parent, String name, int size) throws Exception {
+        File file = new File(parent, name);
+        file.getParentFile().mkdirs();
+        try (FileOutputStream output = new FileOutputStream(file)) { output.write(new byte[size]); }
+        return file;
+    }
+
+    private static org.json.JSONObject cacheRequest(int port, String body, int expected) throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection)
+                new java.net.URL("http://127.0.0.1:" + port + "/api/system/cache").openConnection();
+        conn.setConnectTimeout(3000);
+        conn.setReadTimeout(30000);
+        try {
+            if (body != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (java.io.OutputStream out = conn.getOutputStream()) { out.write(body.getBytes("UTF-8")); }
+            }
+            check(conn.getResponseCode() == expected, "Unexpected HTTP " + conn.getResponseCode());
+            if (expected != 200) return null;
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(conn.getInputStream(), "UTF-8"))) {
+                return new org.json.JSONObject(reader.readLine());
+            }
+        } finally { conn.disconnect(); }
+    }
+
+    private void systemCache() throws Exception {
+        Context app = getTargetContext();
+        check("xiao.bu.tv.cacheprobe".equals(app.getPackageName()), "Use an isolated cacheprobe APK");
+        app.getSharedPreferences(MainActivity.PREFERENCES,0).edit().putBoolean("epg_enabled",false)
+                .putBoolean("epg_show_logos",false).commit();
+        activity = (MainActivity)startActivitySync(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            long deadline = SystemClock.elapsedRealtime() + 12000;
+            LocalControlServer server;
+            do {
+                SystemClock.sleep(100);
+                server = (LocalControlServer)get(activity, "controlServer");
+            } while ((server == null || server.getPort() <= 0) && SystemClock.elapsedRealtime() < deadline);
+            check(server != null && server.getPort() > 0, "Local control unavailable");
+            int port = server.getPort();
+            File cache = app.getCacheDir(), files = app.getFilesDir();
+            EpgManager guide = (EpgManager)get(activity, "epgManager");
+            java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+            guide.rebuild(new String[0], false, ready::countDown);
+            check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS), "EPG write stalled");
+            File png = fixture(cache, ChannelLogoCache.DIRECTORY + "/fixture.png", 4000);
+            File xml = fixture(files, "epg-guide-cache.xml", 2000);
+            File script = fixture(cache, "ku9-scripts/fixture.js", 3000);
+            File web = fixture(cache, "browser/fixture.bin", 6000);
+            File buffer = fixture(cache, "bl-vod.buffer", 8000);
+            File keep = fixture(files, "channel-jars/protected.jar", 1500);
+            File playlist = fixture(files, "online-playlist-fixture.txt", 500);
+            File media = fixture(cache, "quick-media-123.mp4", 2000);
+            File unknown = fixture(cache, "user.bin", 5000);
+            try (java.io.RandomAccessFile lease = new java.io.RandomAccessFile(new File(cache, "bl-vod.lock"),"rw")) {
+                java.nio.channels.FileLock lock = lease.getChannel().lock();
+                org.json.JSONObject size = cacheRequest(port, null, 200);
+                check(size.getLong("images") >= 4000 && size.getLong("epg") > 2000 && size.getLong("web") >= 6000
+                        && size.getLong("other") == 3000, "Wrong category sizes " + size);
+                cacheRequest(port, "{}", 400);
+                check(png.exists() && web.exists(), "Unconfirmed request cleared cache");
+                org.json.JSONObject cleared = cacheRequest(port, "{\"confirm\":true}", 200);
+                check(cleared.getLong("clearedBytes") >= 15000 && cleared.getString("warning").isEmpty(), "Clear failed " + cleared);
+                check(!png.exists() && !xml.exists() && !script.exists() && !web.exists()
+                        && !app.getDatabasePath(EpgManager.DATABASE_NAME).exists(), "Expected cache retained");
+                check(buffer.exists() && keep.exists() && playlist.exists() && media.exists() && unknown.exists(), "Protected data lost");
+                lock.release();
+                check(buffer.setLastModified(NtvApplication.STARTED_AT - 60000), "Cannot model an abandoned buffer");
+                check(cacheRequest(port, null, 200).getLong("other") == 8000, "Abandoned buffer not detected");
+                org.json.JSONObject again = cacheRequest(port, "{\"confirm\":true}", 200);
+                check(!buffer.exists() && again.getLong("other") == 0, "Abandoned buffer retained");
+                pass("System cache: GET " + size + " clear " + cleared + " retry " + again);
+            }
+            java.util.concurrent.CountDownLatch reopened = new java.util.concurrent.CountDownLatch(1);
+            guide.rebuild(new String[0], false, reopened::countDown);
+            check(reopened.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    && app.getDatabasePath(EpgManager.DATABASE_NAME).isFile(), "EPG database failed to reopen");
+        } finally { runOnMainSync(activity::finish); }
     }
 
     private void epg() throws Exception {
@@ -157,9 +289,9 @@ public final class ChannelUiInstrumentation extends Instrumentation {
         Method resolve=EpgManager.class.getDeclaredMethod("resolveLogos",guide.getClass(),String.class);
         resolve.setAccessible(true);
         resolve.invoke(null,guide,"https://epg.example.test/feed/daily.xml");
-        Method publish=EpgManager.class.getDeclaredMethod("publish",guide.getClass(),List.class);
+        Method publish=EpgManager.class.getDeclaredMethod("publish",guide.getClass(),List.class,String.class);
         publish.setAccessible(true);
-        publish.invoke(manager,guide,java.util.Collections.singletonList("https://epg.example.test/feed/daily.xml"));
+        publish.invoke(manager,guide,java.util.Collections.singletonList("https://epg.example.test/feed/daily.xml"),"test");
         Channel named=new Channel("1","Test","test","http://test",null,null);
         check("https://epg.example.test/logos/test.png".equals(manager.logoFor(named)),"Relative EPG logo/name match failed");
         Channel identified=new Channel("1","Different name","test","http://test",null,null,null,"test");
@@ -197,7 +329,7 @@ public final class ChannelUiInstrumentation extends Instrumentation {
                 + "<programme channel='row' start='" + format.format(new Date(System.currentTimeMillis()-60000L))
                 + "' stop='" + format.format(new Date(System.currentTimeMillis()+60000L))
                 + "'><title>正在播出的节目</title></programme></tv>";
-        publish.invoke(rowGuide, parse.invoke(null, (Object)rowXml.getBytes("UTF-8")), java.util.Collections.singletonList("https://example.test/epg.xml"));
+        publish.invoke(rowGuide, parse.invoke(null, (Object)rowXml.getBytes("UTF-8")), java.util.Collections.singletonList("https://example.test/epg.xml"), "test");
         main(new Check() { public void run() {
             ChannelListAdapter adapter = new ChannelListAdapter(getTargetContext(), new UiScaleHelper());
             try {
@@ -211,7 +343,7 @@ public final class ChannelUiInstrumentation extends Instrumentation {
                 check(title.getVisibility() == View.VISIBLE && "正在播出的节目".equals(title.getText().toString()), "Current programme missing from row");
                 check(row.findViewById(R.id.channel_group_count).getVisibility() == View.GONE, "Single source count is redundant");
                 row = adapter.getView(1, row, parent);
-                check(title.getVisibility() == View.GONE && title.getText().length() == 0, "Recycled row keeps previous programme");
+                check(title.getVisibility() == View.VISIBLE && "暂无当前节目".contentEquals(title.getText()), "Recycled row lacks empty schedule placeholder");
                 check(row.findViewById(R.id.channel_item_logo).getVisibility() == View.GONE, "Disabled logo remains visible");
             } finally { /* Adapter owns no logo requests or background resources. */ }
         }});
@@ -222,6 +354,9 @@ public final class ChannelUiInstrumentation extends Instrumentation {
         Bundle result=new Bundle();
         try {
             uiScalePolicy();
+            if (cacheOnly) {
+                systemCache(); result.putString("stream", "SYSTEM CACHE CHECKS PASSED\n"); finish(-1,result); return;
+            }
             if (logoOnly) {
                 logoCache(); result.putString("stream", "LOGO CACHE CHECKS PASSED\n"); finish(-1,result); return;
             }

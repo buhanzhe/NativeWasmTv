@@ -55,13 +55,16 @@ final class SniffedMediaProbe {
     void clear() { generation.incrementAndGet(); worker.getQueue().clear(); }
     void close() { clear(); worker.shutdownNow(); }
     void submit(String url, String pageUrl, String agent, String cookies, Callback callback) {
-        submit(url, pageUrl, agent, cookies, false, callback);
+        submit(url, pageUrl, agent, cookies, false, true, callback);
+    }
+    void submit(String url, String pageUrl, String agent, String cookies, boolean automaticTakeover, Callback callback) {
+        submit(url, pageUrl, agent, cookies, false, !automaticTakeover, callback);
     }
     void submitLightweight(String url, Callback callback) {
-        submit(url, null, HlsProxyServer.DEFAULT_USER_AGENT, null, true, callback);
+        submit(url, null, HlsProxyServer.DEFAULT_USER_AGENT, null, true, false, callback);
     }
     private void submit(String url, String pageUrl, String agent, String cookies,
-            boolean lightweight, Callback callback) {
+            boolean lightweight, boolean sampleBitrate, Callback callback) {
         final int expected = generation.get();
         worker.execute(() -> {
             if (expected != generation.get()) return;
@@ -89,7 +92,9 @@ final class SniffedMediaProbe {
                             String manifest = readManifest(target, pageUrl, agent, cookies, expected, deadline);
                             inspectManifest(manifest, result);
                             if (result.variant == null) {
-                                if (!lightweight && result.bitrate <= 0 && result.sampleSegment != null && result.sampleSeconds > 0
+                                // Auto takeovers can reuse the bytes fetched by the
+                                // native validation below for the bitrate estimate.
+                                if (sampleBitrate && result.bitrate <= 0 && result.sampleSegment != null && result.sampleSeconds > 0
                                         && expected == generation.get() && SystemClock.elapsedRealtime() < deadline) {
                                     String segment=HlsUri.resolve(java.net.URI.create(target), result.sampleSegment).toString();
                                     if(probeProxy!=null)segment=probeProxy.probeOriginUrl(segment);

@@ -128,6 +128,7 @@ final class Channel {
         String value = sourceUrl.trim();
         if (isLocalMediaUrl(value)) return "file:" + value.substring(5).replace(" ", "%20");
         String lower = value.toLowerCase(Locale.US);
+        if (lower.startsWith("tvbus://")) return "tvbus://" + value.substring(8);
         boolean webPage = lower.startsWith("webview://");
         if (webPage) {
             value = value.substring("webview://".length());

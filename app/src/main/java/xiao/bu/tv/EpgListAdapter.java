@@ -19,6 +19,7 @@ final class EpgListAdapter extends BaseAdapter {
     private final float density;
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
     private final EpgDisplayCache displayCache = new EpgDisplayCache();
+    private final EpgDisplayCache todayCache = new EpgDisplayCache();
     private List<EpgManager.Program> programs = Collections.emptyList();
     private float uiScale = 1f;
     private Channel channel;
@@ -26,6 +27,7 @@ final class EpgListAdapter extends BaseAdapter {
     private List<Long> days=Collections.emptyList();
     private boolean datePickerEnabled;
     private long selectedDay;
+    private long displayedToday;
     void setDatePickerEnabled(boolean enabled){datePickerEnabled=enabled;}
     boolean hasDatePicker(){return datePickerEnabled&&days.size()>1;}
     List<Long> availableDays(){return days;}
@@ -66,16 +68,22 @@ final class EpgListAdapter extends BaseAdapter {
         showPrograms(programs,null);
     }
     void showPrograms(List<EpgManager.Program> programs,Channel channel){
-        if(this.channel!=channel)selectedDay=0;
-        this.channel=channel;
-        source=programs;
-        double catchup=channel==null?0:channel.catchupDays();
-        days=datePickerEnabled?EpgGuideDays.available(programs,catchup,System.currentTimeMillis()):Collections.<Long>emptyList();
-        if(!days.contains(selectedDay)){
-            long today=EpgManager.dayStart(System.currentTimeMillis());
-            selectedDay=days.contains(today)?today:days.isEmpty()?today:days.get(0);
+        long now = System.currentTimeMillis();
+        long today = EpgManager.dayStart(now);
+        if (this.channel != channel || displayedToday != today) selectedDay = today;
+        this.channel = channel;
+        displayedToday = today;
+        source = programs;
+        double catchup = channel == null ? 0 : channel.catchupDays();
+        List<EpgManager.Program> todayPrograms = todayCache.programsForDay(programs, today, 0);
+        days = datePickerEnabled && !todayPrograms.isEmpty()
+                ? EpgGuideDays.available(programs, catchup, now) : Collections.<Long>emptyList();
+        if (!days.contains(selectedDay)) selectedDay = today;
+        if (todayPrograms.isEmpty() || (selectedDay == today && (datePickerEnabled || catchup <= 0))) {
+            this.programs = todayPrograms;
+        } else {
+            this.programs = displayCache.programsForDay(programs, selectedDay, datePickerEnabled ? 0 : catchup);
         }
-        this.programs = datePickerEnabled&&!days.isEmpty()?displayCache.programsForDay(programs,selectedDay,0):displayCache.programsFor(programs,catchup);
         // Keep time-based highlights fresh even when the cached list is reused.
         notifyDataSetChanged();
     }

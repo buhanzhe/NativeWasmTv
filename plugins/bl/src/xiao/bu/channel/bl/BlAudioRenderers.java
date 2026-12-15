@@ -20,6 +20,8 @@ import com.google.android.exoplayer2.mediacodec.MediaCodecInfo;
 import com.google.android.exoplayer2.mediacodec.MediaCodecSelector;
 import com.google.android.exoplayer2.mediacodec.MediaCodecUtil;
 import com.google.android.exoplayer2.util.Util;
+import com.google.android.exoplayer2.video.MediaCodecVideoRenderer;
+import com.google.android.exoplayer2.video.VideoRendererEventListener;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,13 +31,34 @@ final class BlAudioRenderers extends DefaultRenderersFactory {
     private static final int[] DOLBY={C.ENCODING_AC3,C.ENCODING_E_AC3,C.ENCODING_E_AC3_JOC};
     private final AudioCapabilities capabilities;
     private final boolean allowAc3Passthrough;
+    private final float uhdFrameRate;
     private BlDolbyPassthroughRenderer dolby;
     volatile boolean passthroughActive;
 
-    BlAudioRenderers(Context context,boolean allowPassthrough){
+    BlAudioRenderers(Context context,boolean allowPassthrough,float uhdFrameRate){
         super(context);
         capabilities=outputCapabilities(context);
         allowAc3Passthrough=allowPassthrough;
+        this.uhdFrameRate=uhdFrameRate;
+    }
+
+    @Override protected void buildVideoRenderers(Context context,int mode,MediaCodecSelector selector,
+            DrmSessionManager<FrameworkMediaCrypto> drm,boolean playClear,boolean decoderFallback,
+            Handler handler,VideoRendererEventListener listener,long joiningTime,ArrayList<Renderer> renderers){
+        if(uhdFrameRate<=30f||Build.VERSION.SDK_INT<23){
+            super.buildVideoRenderers(context,mode,selector,drm,playClear,decoderFallback,
+                    handler,listener,joiningTime,renderers);
+            return;
+        }
+        renderers.add(new MediaCodecVideoRenderer(context,selector,joiningTime,drm,playClear,
+                decoderFallback,handler,listener,MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY){
+            @Override protected float getCodecOperatingRateV23(float speed,Format format,Format[] streams){
+                float rate=super.getCodecOperatingRateV23(speed,format,streams);
+                if(rate!=CODEC_OPERATING_RATE_UNSET||!BlStreams.isUhd(format.width,format.height))return rate;
+                // Progressive DASH tracks often omit the frame rate in the MP4 format.
+                return uhdFrameRate*speed;
+            }
+        });
     }
 
     @Override protected void buildAudioRenderers(Context context,int mode,MediaCodecSelector selector,

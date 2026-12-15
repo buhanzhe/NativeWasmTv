@@ -3,6 +3,7 @@ package xiao.bu.tv;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.SystemClock;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -16,7 +17,10 @@ import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,15 +38,22 @@ import javax.net.ssl.X509TrustManager;
 
 import okhttp3.Headers;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** Downloads official channel plugins with the HTTP validators used for channel sources. */
 final class OfficialJarRelease {
     private static final String DOWNLOAD_PREFIX = "https://github.com/buhanzhe/ntv-plugin/releases/download/";
     private static final String SOURCE_PREFIX = "https://raw.githubusercontent.com/buhanzhe/ntv-plugin/";
     private static final String CONTENTS_PREFIX = "https://api.github.com/repos/buhanzhe/ntv-plugin/contents/";
+    private static final String CATALOG_PATH = "/repos/buhanzhe/ntv-plugin/contents/plugins.json";
+    private static final String PYTHON_ARCHIVE_PATH = "/plugins/python/dist/python-arm(32|64)\\.jar";
+    private static final Pattern PYTHON_API = Pattern.compile("/repos/buhanzhe/ntv-plugin/contents" + PYTHON_ARCHIVE_PATH);
+    private static final Pattern PYTHON_RAW = Pattern.compile("/buhanzhe/ntv-plugin/v[0-9]+\\.[0-9]+\\.[0-9]+" + PYTHON_ARCHIVE_PATH);
     private static final Pattern ASSET = Pattern.compile(Pattern.quote(DOWNLOAD_PREFIX)
             + "[A-Za-z0-9][A-Za-z0-9._-]{0,79}/(bl|tvbox|file-browser)\\.jar");
     private static final long REFRESH_MS = TimeUnit.MINUTES.toMillis(1);
@@ -61,6 +72,60 @@ final class OfficialJarRelease {
 
     static boolean matches(String url) {
         return ASSET.matcher(url).matches();
+    }
+
+    static JSONObject readCatalog(Context context) throws GeneralSecurityException, IOException {
+        String latest = "https://github.com/buhanzhe/ntv-plugin/releases/latest/download/plugins.json";
+        String repository = CONTENTS_PREFIX + "plugins.json?ref=main";
+        return readOfficial(context, new String[]{latest, repository}, 6000, 12000, input -> {
+            try {
+                return new JSONObject(new String(RadioUiCatalog.read(input, 65536), "UTF-8"));
+            } catch (JSONException error) {
+                throw new IOException("官方插件清单格式无效", error);
+            }
+        });
+    }
+
+    static void downloadPython(Context context, String url, String contents, String source,
+            File target, int bytes, String sha) throws GeneralSecurityException, IOException {
+        OkHttpClient official = client(context);
+        List<PythonArchiveTransfer.Route> routes = new ArrayList<>();
+        routes.add(new PythonArchiveTransfer.Route(official, contents));
+        if (GithubProxy.isEnabled()) {
+            OkHttpClient mirror = NetworkClient.sharedClient().newBuilder()
+                    .protocols(Collections.singletonList(Protocol.HTTP_1_1)).build();
+            for (String candidate : GithubProxy.candidates(url, true)) {
+                if (!url.equals(candidate)) routes.add(new PythonArchiveTransfer.Route(mirror, candidate));
+            }
+        }
+        routes.add(new PythonArchiveTransfer.Route(official, source));
+        routes.add(new PythonArchiveTransfer.Route(official, url));
+        PythonArchiveTransfer.download(routes, target, bytes, sha);
+    }
+
+    private interface ReleaseReader<T> { T read(InputStream input) throws IOException; }
+
+    private static <T> T readOfficial(Context context, String[] urls, int attemptMs, int totalMs,
+            ReleaseReader<T> reader) throws GeneralSecurityException, IOException {
+        OkHttpClient transport = client(context);
+        long deadline = SystemClock.elapsedRealtime() + totalMs;
+        IOException failure = null;
+        for (String url : urls) {
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0 || Thread.currentThread().isInterrupted()) break;
+            Request request = new Request.Builder().url(url)
+                    .header("Accept", "application/vnd.github.raw+json").build();
+            OkHttpClient bounded = transport.newBuilder().callTimeout(Math.min(attemptMs, remaining), TimeUnit.MILLISECONDS).build();
+            try (Response response = bounded.newCall(request).execute()) {
+                ResponseBody body = response.body();
+                if (!response.isSuccessful() || body == null)
+                    throw new IOException("插件资源下载失败，HTTP " + response.code());
+                return reader.read(body.byteStream());
+            } catch (IOException error) {
+                failure = error;
+            }
+        }
+        throw new IOException("无法读取官方插件资源，请检查设备网络后重试", failure);
     }
 
     static File download(Context context, String url, File directory) throws Exception {
@@ -121,7 +186,16 @@ final class OfficialJarRelease {
                         try {
                             RemoteFileMetadata previous = RemoteFileMetadata.fromJson(prefs.getString(url, ""));
                             File cached = verifiedCacheFile(directory, id, url, previous, false);
-                            if (cached != null) refresh(context, url, directory, id, prefs, cached, previous, checkedKey);
+                            if (cached == null) return;
+                            // The first v1.1.0 mirror shipped file-browser v10. On devices
+                            // without direct CDN access let the verified mirror update it,
+                            // while the already running plugin keeps its original JAR.
+                            if (url.equals(DOWNLOAD_PREFIX + "v1.1.0/file-browser.jar")
+                                    && "9bca173f5a45ee60ca3df367514568a8".equals(previous.localMd5)) {
+                                downloadUncached(context, url, directory, id, prefs, checkedKey);
+                            } else {
+                                refresh(context, url, directory, id, prefs, cached, previous, checkedKey);
+                            }
                         } catch (Exception | LinkageError error) {
                             AppLog.w("JarChannel", "Unable to refresh release plugin " + id, error);
                             prefs.edit().putLong(checkedKey, System.currentTimeMillis()).apply();
@@ -185,9 +259,19 @@ final class OfficialJarRelease {
         if (url.equals(v110 + "tvbox.jar"))
             return new ReleaseArtifact(3786444, "751d7355f9f9afae3e221db981fc561b520535c086251ddd7a3aef08d1fc62a6", v110Ref);
         if (url.equals(v110 + "bl.jar"))
-            return new ReleaseArtifact(724099, "e442444512c1dfd8a3ffe82cd597f4879dbc2f2474ecf3c6e7e570202c00024e", v110Ref);
+            return new ReleaseArtifact(733329, "dd3453b5a80aa7545cf8a99815e5d371c7b621036eaa738cd1d4cdfb5b603485",
+                    "022602e77a6d3750ea6e12b53e3eeef9a174c4c2");
         if (url.equals(v110 + "file-browser.jar"))
-            return new ReleaseArtifact(402340, "6127800ee9abdcf5321a9638234f205802dbf6a903a2853814ad014a55682c14", v110Ref);
+            return new ReleaseArtifact(405209, "334aa9f9f9389292ff20f30d16a7b32039eae03b3f2992e5cbc85e65cbd897a3",
+                    "6154801b41d570c5819d1fc1da583151344c25a1");
+        String newest = DOWNLOAD_PREFIX + "v1.0.9/";
+        String newestRef = "5ca8c027498c528ec544bc3b106980d11098e3fd";
+        if (url.equals(newest + "tvbox.jar"))
+            return new ReleaseArtifact(3785134, "cfc9e8b6f55714f6d45bd5a9ecc309c15f412f20b452fa7f75460c1dee7ebb70", newestRef);
+        if (url.equals(newest + "bl.jar"))
+            return new ReleaseArtifact(724099, "e442444512c1dfd8a3ffe82cd597f4879dbc2f2474ecf3c6e7e570202c00024e", newestRef);
+        if (url.equals(newest + "file-browser.jar"))
+            return new ReleaseArtifact(402340, "6127800ee9abdcf5321a9638234f205802dbf6a903a2853814ad014a55682c14", newestRef);
         String current = DOWNLOAD_PREFIX + "v1.0.8/";
         String currentRef = "95a8a14328adc10a0f62a95b887a001ca1e1b672";
         if (url.equals(current + "tvbox.jar"))
@@ -282,9 +366,12 @@ final class OfficialJarRelease {
                 .addNetworkInterceptor(chain -> {
                     okhttp3.HttpUrl url = chain.request().url();
                     String host = url.host();
+                    String path = url.encodedPath();
                     if (!url.isHttps() || url.port() != 443 || !("github.com".equals(host)
                             || "release-assets.githubusercontent.com".equals(host)
-                            || "objects.githubusercontent.com".equals(host))) {
+                            || "objects.githubusercontent.com".equals(host)
+                            || ("api.github.com".equals(host) && (CATALOG_PATH.equals(path) || PYTHON_API.matcher(path).matches()))
+                            || ("raw.githubusercontent.com".equals(host) && PYTHON_RAW.matcher(path).matches()))) {
                         throw new IOException("官方插件下载跳转地址无效");
                     }
                     return chain.proceed(chain.request());

@@ -29,7 +29,20 @@ final class Ku9HttpClient {
     }
 
     static String getText(String url, JSONObject headers, int maxBytes) throws IOException {
-        HttpURLConnection connection = open(url, "GET", headers, true);
+        return readSuccessfulText(open(url, "GET", headers, true), maxBytes);
+    }
+
+    static String getOnlineScript(String url, int maxBytes, int timeoutMs) throws IOException {
+        HttpURLConnection connection = NetworkClient.openComponent(URI.create(url).toURL(), false, timeoutMs);
+        // Leave time for another configured GitHub route if the first one stalls.
+        connection.setConnectTimeout(Math.min(3000, timeoutMs));
+        connection.setReadTimeout(Math.min(3000, timeoutMs));
+        connection.setRequestProperty("User-Agent", USER_AGENT);
+        connection.setRequestProperty("Accept", "*/*");
+        return readSuccessfulText(connection, maxBytes);
+    }
+
+    private static String readSuccessfulText(HttpURLConnection connection, int maxBytes) throws IOException {
         boolean consumed = false;
         try {
             int code = connection.getResponseCode();

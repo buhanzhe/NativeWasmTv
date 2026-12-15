@@ -1,8 +1,10 @@
 package xiao.bu.channel.bl;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.*;
 import java.io.*;
 import java.util.*;
@@ -24,11 +26,16 @@ import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 /** API-16+ DASH merge; neither the UI module nor another HTTP client is packaged. */
 final class BlDashPlayer extends AbstractMediaPlayer {
     private static final int BUFFER_TARGET_BYTES=8*1024*1024;
+    private static final int UHD_BUFFER_TARGET_BYTES=16*1024*1024;
     private static final int LOADING_CHECK_BYTES=256*1024;
     private static final int MAX_SKIP_WITHOUT_RANGE=1024*1024;
     private final DefaultAllocator allocator=new DefaultAllocator(true,64*1024);
     private final SimpleExoPlayer player;private final BlApi api;private final String audio;private String source="";private boolean notified,released;private int width,height;private Throwable lastFailure;
     private final BlAudioRenderers audioRenderers;
+    private final float declaredFps;
+    private final BlFrameStats frames = new BlFrameStats();
+    private int slowSamples;
+    private boolean firstFrame, reportedSlow;
     private final BlDiskBuffer diskBuffer;
     private final AtomicLong mediaBytes;
     private BlStreams.Track failureTrack=BlStreams.Track.UNKNOWN;
@@ -36,15 +43,31 @@ final class BlDashPlayer extends AbstractMediaPlayer {
     private final AtomicBoolean cancelled=new AtomicBoolean();
     private final Map<String,String> preferred=new ConcurrentHashMap<>();
     private final List<String> videoAlternatives,audioAlternatives=new ArrayList<>();
-    BlDashPlayer(Context context,BlApi api,String audio,List<String> videoAlternatives,JSONArray audioBackups,boolean allowPassthrough,BlDiskBuffer diskBuffer,AtomicLong mediaBytes){this.api=api;this.audio=audio;this.diskBuffer=diskBuffer;this.mediaBytes=mediaBytes;this.videoAlternatives=new ArrayList<>(videoAlternatives);for(int i=0;i<Math.min(8,audioBackups.length());i++){String url=audioBackups.optString(i);if(!url.isEmpty()&&!audioAlternatives.contains(url))audioAlternatives.add(url);}
-        DefaultLoadControl load=new DefaultLoadControl(allocator,2000,10000,500,1000,BUFFER_TARGET_BYTES,false);
-        audioRenderers=new BlAudioRenderers(context,allowPassthrough);
+    BlDashPlayer(Context context,BlApi api,String audio,List<String> videoAlternatives,JSONArray audioBackups,
+            boolean allowPassthrough,BlDiskBuffer diskBuffer,AtomicLong mediaBytes,float declaredFps,
+            boolean uhd,long videoBitrate){
+        this.api=api;this.audio=audio;this.diskBuffer=diskBuffer;this.mediaBytes=mediaBytes;this.declaredFps=declaredFps;
+        this.videoAlternatives=new ArrayList<>(videoAlternatives);
+        for(int i=0;i<Math.min(8,audioBackups.length());i++){String url=audioBackups.optString(i);if(!url.isEmpty()&&!audioAlternatives.contains(url))audioAlternatives.add(url);}
+        int videoBuffer=uhd?uhdBufferTarget(context,videoBitrate):BUFFER_TARGET_BYTES;
+        boolean longerBuffer=videoBuffer>BUFFER_TARGET_BYTES;
+        int maxBufferMs=10000;
+        // On low-RAM KitKat, fetching a full ten seconds at once can stall the
+        // decoder during heap growth. Keep the startup and rebuffer thresholds.
+        if(android.os.Build.VERSION.SDK_INT==19&&!uhd){
+            ActivityManager memory=(ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
+            if(memory!=null&&memory.getMemoryClass()<=96)maxBufferMs=6000;
+        }
+        DefaultLoadControl load=new DefaultLoadControl(allocator,longerBuffer?4000:2000,maxBufferMs,
+                longerBuffer?750:500,longerBuffer?2000:1000,videoBuffer,false);
+        audioRenderers=new BlAudioRenderers(context,allowPassthrough,uhd?declaredFps:0f);
         player=ExoPlayerFactory.newSimpleInstance(context,audioRenderers,new DefaultTrackSelector(),load);
         player.setAudioAttributes(new com.google.android.exoplayer2.audio.AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA).setContentType(C.CONTENT_TYPE_MOVIE).build(),false);
         player.addListener(new Player.DefaultEventListener(){
             public void onPlayerStateChanged(boolean ready,int state){
                 if(released)return;
+                if(!ready||state!=Player.STATE_READY)resetFrameSample();
                 if(state==Player.STATE_READY&&!notified){
                     notified=true;
                     // Exo can enter READY with one renderer disabled for an unsupported track.
@@ -78,12 +101,19 @@ final class BlDashPlayer extends AbstractMediaPlayer {
                 notifyOnError(-1004,error.type);
             }
         });
-        player.addVideoListener(new VideoListener(){public void onVideoSizeChanged(int w,int h,int rotation,float ratio){width=w;height=h;notifyOnVideoSizeChanged(w,h,Math.round(ratio*1000),1000);}public void onRenderedFirstFrame(){notifyOnInfo(3,0);}});
+        player.addVideoListener(new VideoListener(){public void onVideoSizeChanged(int w,int h,int rotation,float ratio){width=w;height=h;notifyOnVideoSizeChanged(w,h,Math.round(ratio*1000),1000);}public void onRenderedFirstFrame(){firstFrame=true;notifyOnInfo(3,0);}});
     }
     private boolean hasTrack(int type){
         TrackSelectionArray tracks=player.getCurrentTrackSelections();
         for(int i=0;i<tracks.length;i++)if(player.getRendererType(i)==type&&tracks.get(i)!=null)return true;
         return false;
+    }
+
+    private static int uhdBufferTarget(Context context,long bitsPerSecond) {
+        ActivityManager memory=(ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if(memory==null||memory.getMemoryClass()<128||bitsPerSecond<=0L)return BUFFER_TARGET_BYTES;
+        // Four seconds of video plus room for variable bitrate and the audio track.
+        return (int)Math.max(BUFFER_TARGET_BYTES,Math.min(UHD_BUFFER_TARGET_BYTES,bitsPerSecond/2+1024*1024L));
     }
 
     private boolean hasEac3(){
@@ -100,12 +130,35 @@ final class BlDashPlayer extends AbstractMediaPlayer {
     Throwable failure(){return lastFailure;}
     BlStreams.Track failureTrack(){return failureTrack;}
     boolean passthroughFailed(){return failureTrack==BlStreams.Track.AUDIO&&audioRenderers.passthroughActive;}
+    boolean sampleVideoOutput() {
+        if (!firstFrame || !isPlaying()) {
+            resetFrameSample();
+            return false;
+        }
+        if (!frames.sample(player.getVideoDecoderCounters(), SystemClock.elapsedRealtime())
+                || !BlStreams.isUhd(width,height) || reportedSlow) return false;
+        // Require sustained decoder drops. Startup, stalls and seeks reset the window.
+        slowSamples = frames.droppingFrames() ? slowSamples + 1 : 0;
+        if (slowSamples < 3) return false;
+        reportedSlow = true;
+        return true;
+    }
+
+    private void resetFrameSample() {
+        frames.reset();
+        slowSamples = 0;
+    }
+
     void addDiagnostics(Bundle report){
         Format video=player.getVideoFormat(),sound=player.getAudioFormat();
         report.putFloat("speed",player.getPlaybackParameters().speed);
+        report.putFloat("outputFps",frames.outputFps());
+        report.putFloat("sourceFps",video!=null&&video.frameRate>0f?video.frameRate:declaredFps);
+        report.putInt("droppedFrames",frames.droppedFrames());
+        if("playing".equals(report.getString("state"))&&player.getPlaybackState()==Player.STATE_BUFFERING)
+            report.putString("state","buffering");
         if(video!=null){
             report.putString("videoCodec",video.codecs==null?video.sampleMimeType:video.codecs);
-            if(video.frameRate>0)report.putFloat("sourceFps",video.frameRate);
             if(video.bitrate>0)report.putLong("videoBitrate",video.bitrate);
         }
         if(sound!=null){
@@ -124,15 +177,20 @@ final class BlDashPlayer extends AbstractMediaPlayer {
         ExoPlaybackException error=(ExoPlaybackException)lastFailure;
         return error.type==ExoPlaybackException.TYPE_SOURCE&&error.getSourceException() instanceof TrackReadFailure;
     }
-    public void prepareAsync(){
+    public void prepareAsync(){prepareAt(0);}
+    void prepareAt(long positionMs){
         DataSource.Factory transport=()->new SharedSource(api,loads,cancelled,preferred,source,audio,videoAlternatives,audioAlternatives,diskBuffer,mediaBytes);
         ExtractorMediaSource.Factory media=new ExtractorMediaSource.Factory(transport)
                 .setContinueLoadingCheckIntervalBytes(LOADING_CHECK_BYTES);
         ExtractorMediaSource video=media.createMediaSource(Uri.parse(source));
-        player.prepare(audio.isEmpty()?video:new MergingMediaSource(video,media.createMediaSource(Uri.parse(audio))));
+        // Start both tracks at the requested position. Waiting until READY to seek
+        // loads the opening segment and exposes its first frame during a quality switch.
+        if(positionMs>0)player.seekTo(positionMs);
+        player.prepare(audio.isEmpty()?video:new MergingMediaSource(video,media.createMediaSource(Uri.parse(audio))),
+                positionMs<=0,true);
     }
     public void start(){player.setPlayWhenReady(true);}public void stop(){player.stop();}public void pause(){player.setPlayWhenReady(false);}public boolean isPlaying(){return player.getPlayWhenReady()&&player.getPlaybackState()==Player.STATE_READY;}
-    public void seekTo(long at){player.seekTo(at);}public long getCurrentPosition(){return player.getCurrentPosition();}public long getDuration(){long value=player.getDuration();return value==C.TIME_UNSET?0:value;}
+    public void seekTo(long at){resetFrameSample();player.seekTo(at);}public long getCurrentPosition(){return player.getCurrentPosition();}public long getDuration(){long value=player.getDuration();return value==C.TIME_UNSET?0:value;}
     public void release(){released=true;cancelled.set(true);resetListeners();for(Load load:loads)load.cancel();player.release();loads.clear();preferred.clear();}public void reset(){notified=false;player.stop(true);resetListeners();}
     void speed(float value){player.setPlaybackParameters(new PlaybackParameters(value));}
     public void setVolume(float left,float right){player.setVolume((left+right)/2);}public void setAudioStreamType(int type){}public void setKeepInBackground(boolean value){}public void setScreenOnWhilePlaying(boolean value){}public void setWakeMode(Context c,int mode){}

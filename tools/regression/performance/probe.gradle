@@ -1,0 +1,13 @@
+// Keep the benchmark runner and APKs separate from the project's regular builds.
+allprojects { project ->
+    def output = new File(project.property('perfOutput').toString())
+    project.layout.buildDirectory.set(new File(output, project.name))
+    project.afterEvaluate {
+        if (project.path == ':app') {
+            def tests = project.android.sourceSets.androidTest.java
+            def probes = new File(project.property('perfProbe').toString())
+            tests.setSrcDirs([probes, new File(probes, '../../../app/src/androidTest/java')])
+            tests.setIncludes(['PlaybackAbInstrumentation.java', 'xiao/bu/tv/UsbLoopbackBridge.java'] as Set)
+        }
+    }
+}

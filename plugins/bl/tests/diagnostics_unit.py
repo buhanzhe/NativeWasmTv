@@ -11,6 +11,12 @@ classpath=os.pathsep.join(str(root/'.codex-tmp/bl/build'/n) for n in ['okhttp.ja
 java=pathlib.Path(a.java_home)/'bin'
 subprocess.run([str(java/'javac.exe'),'-encoding','UTF-8','-source','8','-target','8','-cp',classpath,'-d',str(out),*(str(out/n) for n in stubs),str(root/'plugins/bl/src/xiao/bu/channel/bl/BlDiagnostics.java'),str(root/'plugins/bl/tests/DiagnosticsTest.java')],check=True)
 subprocess.run([str(java/'java.exe'),'-cp',str(out)+os.pathsep+classpath,'xiao.bu.channel.bl.DiagnosticsTest'],check=True)
+sources=root/'plugins/bl/src/xiao/bu/channel/bl'
+tests=root/'plugins/bl/tests'
+subprocess.run([str(java/'javac.exe'),'-encoding','UTF-8','-source','8','-target','8','-cp',str(out)+os.pathsep+classpath,'-d',str(out),
+                *(str(sources/name) for name in ['BlApi.java','BlLiveStreams.java','BlStreams.java']),
+                str(tests/'FolderVisibilityTest.java'),str(tests/'ProgressiveQualityTest.java'),str(tests/'ApiDiagnosticsTest.java')],check=True)
+subprocess.run([str(java/'java.exe'),'-cp',str(out)+os.pathsep+classpath,'xiao.bu.channel.bl.FolderVisibilityTest'],check=True)
+subprocess.run([str(java/'java.exe'),'-cp',str(out)+os.pathsep+classpath,'xiao.bu.channel.bl.ProgressiveQualityTest'],check=True)
 if a.api_fixture:
-    subprocess.run([str(java/'javac.exe'),'-encoding','UTF-8','-source','8','-target','8','-cp',str(out)+os.pathsep+classpath,'-d',str(out),*(str(root/'plugins/bl/src/xiao/bu/channel/bl'/name) for name in ['BlApi.java','BlLiveStreams.java']),str(root/'plugins/bl/tests/ApiDiagnosticsTest.java')],check=True)
     subprocess.run([str(java/'java.exe'),'-cp',str(out)+os.pathsep+classpath,'xiao.bu.channel.bl.ApiDiagnosticsTest',a.api_fixture],check=True)

@@ -31,6 +31,18 @@ final class ChromeBookmarkImporter {
         }
     }
 
+    static boolean isBookmarkFile(String fileName, byte[] source) {
+        if (source == null || source.length == 0) return false;
+        String probe = new String(source, 0, Math.min(source.length, 4096), Charset.forName("UTF-8"))
+                .trim().toLowerCase(Locale.US);
+        if (probe.startsWith("\uFEFF")) probe = probe.substring(1).trim();
+        if (probe.contains("netscape-bookmark-file") || (probe.contains("<dl") && probe.contains("<a href="))) {
+            return true;
+        }
+        String name = fileName == null ? "" : fileName.toLowerCase(Locale.US);
+        return probe.startsWith("<") && (name.endsWith(".html") || name.endsWith(".htm"));
+    }
+
     static Result convert(InputStream input) throws IOException {
         if (input == null) throw new IOException("无法读取书签文件");
         byte[] source = readLimited(input);

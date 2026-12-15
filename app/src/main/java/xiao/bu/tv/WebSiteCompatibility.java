@@ -2,6 +2,7 @@ package xiao.bu.tv;
 import okhttp3.HttpUrl;import org.json.JSONObject;import java.util.*;
 /** App compatibility, outside the reusable core. DOM actions live in UserScripts. */
 final class WebSiteCompatibility implements LiteHostPolicy {
+ public boolean ignoreCertificateErrors(){return TlsCompat.ignoresCertificateErrors();}
  public boolean allowWorkers(String page,int sdk,int packetLimit){
   HttpUrl owner=page==null?null:HttpUrl.parse(page);
   // This SDK has an inline demuxer. Its HD clones exceed small Dalvik packet

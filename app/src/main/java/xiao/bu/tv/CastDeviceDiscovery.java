@@ -26,7 +26,7 @@ final class CastDeviceDiscovery implements Closeable {
         this.controlPort = controlPort;
     }
 
-    void startTelevisionResponder() {
+    void startResponder() {
         if (running || controlPort <= 0) return;
         try {
             DatagramSocket responder = new DatagramSocket(null);

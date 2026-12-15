@@ -167,8 +167,8 @@ final class YangshipinWebResolver {
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler,
                     SslError error) {
-                AppLog.w(TAG, "Ignoring WebView SSL error: " + error);
-                handler.proceed();
+                if (TlsCompat.ignoresCertificateErrors()) handler.proceed();
+                else handler.cancel();
             }
 
             @Override

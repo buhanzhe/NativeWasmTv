@@ -6,17 +6,17 @@ import xiao.bu.tv.skin.TvUi;
 /** Remote-friendly browser preferences; mutations go through the management backend. */
 final class TvUiBrowserMenu implements TvUi.Events {
     interface Host { Bundle state(); void settings(Bundle patch); void back(); }
-    static final String[] TITLES={"分辨率","网页遮罩","极简模式","浏览器 UA","版本标识","网页缩放","网页内核","加载图片","嗅探播放","自动播放"};
-    private static final String[] KEYS={"webViewResolution","webViewPageCover","webViewMinimalMode","webViewUserAgent","webViewBrowserVersion","webViewPageScale","webSourceEngine","webViewLoadImages","webViewAutoPlaySniffed","webViewAutoPlay"};
+    static final String[] TITLES={"分辨率","网页遮罩","极简模式","浏览器 UA","版本标识","网页缩放","网页内核","加载图片","嗅探播放","自动播放","忽略证书错误"};
+    private static final String[] KEYS={"webViewResolution","webViewPageCover","webViewMinimalMode","webViewUserAgent","webViewBrowserVersion","webViewPageScale","webSourceEngine","webViewLoadImages","webViewAutoPlaySniffed","webViewAutoPlay","ignoreCertificateErrors"};
     private static final String[][] VALUES={
         {"720p","1080p","2k","4k"},{"off","status","black"},{"false","true"},
         {"windows","macos","ipad","native"},{"native","118","128","138","155"},
-        {"50","75","100","125","150","200","300"},{"system","lite"},{"false","true"},{"false","true"},{"false","true"}
+        {"50","75","100","125","150","200","300"},{"system","lite"},{"false","true"},{"false","true"},{"false","true"},{"false","true"}
     };
     private static final String[][] LABELS={
         {"720P","1080P","2K","4K"},{"关闭","显示信息","纯黑"},{"关闭","开启"},
         {"Windows","macOS","iPad","本机"},{"本机版本","118","128","138","155"},
-        {"50%","75%","100%","125%","150%","200%","300%"},{"系统","轻量内核"},{"关闭","开启"},{"关闭","开启"},{"关闭","开启"}
+        {"50%","75%","100%","125%","150%","200%","300%"},{"系统","轻量内核"},{"关闭","开启"},{"关闭","开启"},{"关闭","开启"},{"关闭","开启"}
     };
     private final Host host;
     TvUiBrowserMenu(Host host){this.host=host;}

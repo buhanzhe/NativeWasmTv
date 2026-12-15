@@ -57,6 +57,26 @@ function apply(root) {
     // The legacy synchronous loop ignored fatal feed failures and kept running.
     edit('        ret = feed_input_buffer2(env, node, AMC_SYNC_INPUT_TIMEOUT_US, &enqueue_count);',
          '        ret = feed_input_buffer2(env, node, AMC_SYNC_INPUT_TIMEOUT_US, &enqueue_count);\n        if (ret < 0) goto fail;');
+
+    // Reconfiguration releases the old codec before attempting to open a new one.
+    // A failed reopen must stop both threads before either touches that codec again.
+    edit('    int                    ret      = 0;\n    sdl_amedia_status_t    amc_ret  = 0;',
+         '    int                    ret      = -1;\n    sdl_amedia_status_t    amc_ret  = 0;');
+    edit('                ret = reconfigure_codec_l(env, node, new_surface);\n                opaque->acodec_reconfigure_request = false;',
+         '                ret = reconfigure_codec_l(env, node, new_surface);\n                if (ret != 0) opaque->abort = true;\n                opaque->acodec_reconfigure_request = false;');
+    edit(`                    ALOGE("%s: reconfigure_codec failed\\n", __func__);
+                    ret = 0;
+                    goto fail;`,
+         `                    ALOGE("%s: reconfigure_codec failed\\n", __func__);
+                    if (!q->abort_request)
+                        ffp_notify_msg3(ffp, FFP_MSG_ERROR, 0, AVERROR_EXTERNAL);
+                    goto fail;`,2);
+    edit('    int ret = drain_output_buffer_l(env, node, timeUs, dequeue_count, frame, got_frame);',
+         '    int ret = opaque->abort || !opaque->acodec ? -1\n        : drain_output_buffer_l(env, node, timeUs, dequeue_count, frame, got_frame);');
+    edit('    SDL_AMediaCodecFake_abort(opaque->acodec);',
+         '    if (opaque->acodec) SDL_AMediaCodecFake_abort(opaque->acodec);',2);
+    edit('    SDL_AMediaCodec_stop(opaque->acodec);\n    SDL_AMediaCodec_decreaseReferenceP(&opaque->acodec);',
+         '    if (opaque->acodec) SDL_AMediaCodec_stop(opaque->acodec);\n    SDL_AMediaCodec_decreaseReferenceP(&opaque->acodec);',2);
     fs.writeFileSync(target,source);
     fs.copyFileSync(path.join(__dirname,'ntv_codec_input.h'),path.join(root,'ijkmedia/ijkplayer/ntv_codec_input.h'));
 }

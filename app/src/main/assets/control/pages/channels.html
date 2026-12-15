@@ -7,7 +7,7 @@
       content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"
     />
     <title>频道配置 · nTv</title>
-    <script src="/js/theme.js?v=20261030-ui"></script><link rel="stylesheet" href="/css/common.css?v=night-hairline1"><link rel="stylesheet" href="/css/night.css?v=night-hairline1"><link rel="stylesheet" href="/css/channels.css?v=20261211-source-preview">
+    <script src="/js/theme.js?v=20261030-ui"></script><link rel="stylesheet" href="/css/common.css?v=night-hairline1"><link rel="stylesheet" href="/css/night.css?v=night-hairline1"><link rel="stylesheet" href="/css/channels.css?v=20261211-file-import">
 </head>
   <body data-parent="/index.html">
     <main id="channelConfigPage" class="secondary-page channel-config-page">
@@ -29,6 +29,7 @@
         <div id="playlistSources" class="source-list"></div>
         <div class="config-actions">
           <button onclick="addPlaylistSource()">添加地址</button
+          ><button onclick="addLocalPlaylistSource()" aria-label="导入频道文件">导入文件</button
           ><button onclick="openRecommendedSourcePicker()">推荐源</button
           ><button onclick="importBrowserBookmarks()">导入书签</button>
         </div>
@@ -45,7 +46,7 @@
         >
           刷新频道列表
         </button>
-        <div class="config-note">支持 TXT / M3U 文本频道列表（包括 .html 地址）和 RTP / UDP / RTSP / RTMP 单频道地址。修改后刷新频道列表，应用到电视。</div>
+        <div class="config-note">支持 TXT、M3U、M3U8、频道 JSON 和 .html 频道列表，也可添加 RTP / UDP / RTSP / RTMP / TVBus 单频道地址。</div>
       </section>
       <section class="config-epg-section">
         <div class="section-head">
@@ -94,7 +95,7 @@
               <b>上传 JS</b
               ><span id="ku9JsUploadStatus">需安卓5.0及以上</span>
             </div>
-            <button id="ku9JsUploadButton" onclick="chooseKu9JsFile()">选择文件</button>
+            <button id="ku9JsUploadButton" onclick="chooseKu9JsFile()">选择 JS</button>
           </div>
         </div>
         <div class="config-note">仅JS，限2MB；同名文件覆盖。</div>
@@ -132,7 +133,7 @@
     <input
       id="playlistFilePicker"
       type="file"
-      accept=".m3u,.m3u8,.txt,.html,.htm,.json,application/json,text/plain,text/html,application/vnd.apple.mpegurl"
+      accept=".m3u,.m3u8,.txt,.html,.htm,.json,application/json,text/plain,text/html,application/vnd.apple.mpegurl,application/x-mpegurl,audio/mpegurl,audio/x-mpegurl"
       onchange="playlistFileSelected(this)"
       class="initially-hidden"
     /><input
@@ -144,7 +145,7 @@
     />
     <script src="/js/navigation.js?v=20261030-ui"></script>
     <script src="/js/common.js?v=20261103-network"></script>
-    <script src="/js/pages/channels.js?v=20261211-source-preview"></script>
+    <script src="/js/pages/channels.js?v=20261211-file-import"></script>
   <script src="/js/ui.js?v=20261030-ui"></script>
 </body>
 </html>

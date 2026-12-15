@@ -15,7 +15,7 @@ class Check {
  static class Build {static class VERSION{static int SDK_INT=19;}static class VERSION_CODES{static final int KITKAT=19;}}
  static class Uri {URI value;String getHost(){return value.getHost();}String getPath(){return value.getPath();}}
  static class SystemClock{static long now=100000;static long elapsedRealtime(){return now;}}
- static class Log{static void w(String a,String b){}}
+ static class AppLog{static void w(String a,String b){}}
  static class Channel{String name="广东珠江",url="webview://https://www.gdtv.cn/tvChannelDetail/44";}
  static class Queue{Runnable task;long delay;void postDelayed(Runnable r,long d){task=r;delay=d;}void run(){Runnable r=task;task=null;r.run();}}
  Queue channelBar=new Queue();Channel channel=new Channel();
@@ -28,6 +28,7 @@ class Check {
  boolean hostMatches(String host,String domain){return host!=null&&(host.equals(domain)||host.endsWith("."+domain));}
  void cancelSniffedOpenTimeout(){}void cancelCustomSourceTimeout(){}void clearPendingPlayer(){}
  void closeWebSource(){closed++;liteWebPlayback=null;liteWebFallback=null;}
+ void stopFailedLitePlayback(String reason){liteWebFallback.run();}
  void releasePlayer(boolean b){released++;}void showLoading(String a,String b){}
  boolean isDeviceNetworkDisconnected(){return offline;}void hideLoading(){}void recordLoadError(String s){networkErrors++;}void showChannelBar(String a,String b){}
  boolean isFinishing(){return finishing;}

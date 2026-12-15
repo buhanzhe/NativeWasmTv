@@ -22,7 +22,7 @@ final class WebProfileSession {
             Bundle args=new Bundle();args.putString("url",url);Bundle reply=SharedWebProfile.rpc(context,"open",args);lease=reply.getString("lease","");
             JSONObject state=new JSONObject(SharedWebProfile.unpack(reply,"state"));JSONArray cookies=state.optJSONArray("cookies");
             Runnable navigate=()->{if(epoch!=generation)return;try{
-                if(state.optBoolean("storageKnown")){
+                if(state.optBoolean("restoreStorage")){
                     JSONObject storage=state.optJSONObject("storage");String payload=storage==null?"{}":storage.toString();
                     bootstrap=okhttp3.HttpUrl.parse(url).newBuilder().encodedPath("/.__ntv_profile_"+nonce).query(null).fragment(null).build().toString();bootstrapping=true;
                     String script="(function(){try{var v=JSON.parse("+JSONObject.quote(payload)+");localStorage.clear();Object.keys(v).forEach(function(k){localStorage.setItem(k,v[k])})}catch(e){}prompt("+JSONObject.quote(PREFIX+nonce+":ready")+",'')})()";

@@ -563,6 +563,70 @@ public final class BlPluginInstrumentation extends Instrumentation {
         return state[0];
     }
 
+    private long[] uhdCounters(Object engine) throws Exception {
+        long[] counters = new long[4];
+        onMain(() -> {
+            try {
+                Object exo = field(engine, "player");
+                Object video = field(exo, "videoDecoderCounters");
+                invoke(video, "ensureUpdated");
+                counters[0] = ((Number) field(video, "renderedOutputBufferCount")).longValue();
+                counters[1] = ((Number) field(video, "droppedBufferCount")).longValue();
+                counters[2] = ((Number) invoke(exo, "getCurrentPosition")).longValue();
+                counters[3] = SystemClock.elapsedRealtime();
+            } catch (Exception error) { throw new AssertionError(error); }
+        });
+        return counters;
+    }
+
+    private void uhdPlayback(Object player, Object engine, Bundle result) throws Exception {
+        check(engine.getClass().getSimpleName().equals("BlDashPlayer"), "UHD fixture requires DASH");
+        if (((Number) field(player, "width")).intValue() < 3840) {
+            checkUhdFallback(player, result);
+            return;
+        }
+        Object danmaku = field(player, "danmaku");
+        for (boolean enabled : new boolean[] {true, false}) {
+            onMain(() -> {
+                try { invoke(danmaku, "enabled", enabled); }
+                catch (Exception error) { throw new AssertionError(error); }
+            });
+            long[] before = uhdCounters(engine);
+            SystemClock.sleep(6000);
+            if (field(player, "engine") != engine) {
+                checkUhdFallback(player, result);
+                return;
+            }
+            long[] after = uhdCounters(engine);
+            String mode = enabled ? "withDanmaku" : "withoutDanmaku";
+            result.putString(mode, String.format(java.util.Locale.US, "%.1f fps, %d dropped, clock %d/%d ms",
+                    (after[0] - before[0]) * 1000.0 / (after[3] - before[3]),
+                    after[1] - before[1], after[2] - before[2], after[3] - before[3]));
+            check(after[0] > before[0], "No video frames rendered during UHD measurement");
+        }
+    }
+
+    private void checkUhdFallback(Object player, Bundle result) throws Exception {
+        boolean attemptedUhd = false;
+        for (Object url : (java.util.Set<?>) field(plugin, "rejectedDashTracks")) {
+            if (url.toString().contains("/uhd-avc.mp4")) attemptedUhd = true;
+        }
+        check(attemptedUhd, "Playback did not attempt the UHD track");
+        waitPlaying(null);
+        int selected = selectedStream().optInt("bl_quality");
+        check(selected > 0 && selected < 120, "Playback did not select an available lower quality");
+        check(getTargetContext().getSharedPreferences("ntv-bl-instrumentation", 0)
+                .getInt("quality", 0) == 120, "Fallback changed the saved 4K preference");
+        long at = playbackPosition(player);
+        long until = SystemClock.elapsedRealtime() + 10000;
+        while (playbackPosition(player) < at + 5000 && SystemClock.elapsedRealtime() < until) {
+            SystemClock.sleep(150);
+        }
+        check(playbackPosition(player) >= at + 5000, "Fallback playback did not advance for five seconds");
+        result.putInt("uhdFallbackQuality", selected);
+        result.putString("uhdFallbackResolution", field(player, "width") + "x" + field(player, "height"));
+    }
+
     private void sharedPlaybackIntegration(Object player,Object engine,Bundle result)throws Exception{
         onMain(()->{
             activity.setPlaybackDebugEnabled(true);
@@ -575,9 +639,14 @@ public final class BlPluginInstrumentation extends Instrumentation {
                 "BL video metadata was missing from the web media response: "+stats);
         check("jar".equals(status.optString("networkSpeedSource"))&&status.optLong("networkDownloadedBytes")>0,
                 "No BL upstream traffic reached the host sampler");
-        check(((android.widget.TextView)field(activity,"debugInfoOverlay")).getText().toString().contains("BL")
+        TextView hud=(TextView)field(activity,"debugInfoOverlay");
+        check(hud.isShown()&&hud.getText().toString().contains("BL")
                 &&((View)field(activity,"networkSpeedOverlay")).getVisibility()==View.VISIBLE
                 &&((View)field(player,"debug")).getVisibility()==View.GONE,"Host HUD did not replace the plugin overlay");
+        onMain(()->activity.setPlaybackDebugEnabled(false));
+        check(hud.getVisibility()==View.GONE,"BL kept the disabled host HUD visible");
+        onMain(()->activity.setPlaybackDebugEnabled(true));
+        check(hud.isShown(),"Re-enabling the host HUD during BL playback did not restore it");
 
         View cover=(View)field(player,"videoCover");
         Object oldSurface=field(player,"surface");
@@ -597,6 +666,8 @@ public final class BlPluginInstrumentation extends Instrumentation {
         JSONObject nextStatus=pluginMediaState();
         check("jar".equals(nextStatus.optString("networkSpeedSource")),"New playback did not report its own traffic");
         closePlayback();waitRoute("detail");
+        pluginMediaState();
+        check(hud.getVisibility()==View.GONE,"BL browsing page kept the playback HUD");
         JSONObject[] afterClose={null};
         onMain(()->{
             try{afterClose[0]=(JSONObject)invoke(activity,"buildLocalMediaState",false);}
@@ -1318,13 +1389,27 @@ public final class BlPluginInstrumentation extends Instrumentation {
         try{
             Bundle processInfo=new Bundle();processInfo.putString("stream","BL_TEST_PID="+android.os.Process.myPid()+"\n");sendStatus(0,processInfo);
             boolean account="true".equals(args.getString("accountAudit"));
+            boolean integrationTest="true".equals(args.getString("playbackIntegration"));
+            boolean channelTransition=integrationTest&&!"true".equals(args.getString("real"));
+            boolean uhdTest="true".equals(args.getString("uhd"));
             check(account?!"true".equals(android.net.Uri.parse(args.getString("source")).getQueryParameter("testPreferences")):"true".equals(android.net.Uri.parse(args.getString("source")).getQueryParameter("testPreferences")),"Wrong preference namespace for selected test mode");
             preserveHostSelection();seedLocalJar();NetworkClient.initialize(getTargetContext());
             if(account)guardAccountReads();else{trustFixture();getTargetContext().getSharedPreferences("ntv-bl-instrumentation",0).edit().clear().putBoolean("systemPlayer","true".equals(args.getString("system"))).putBoolean("prefer_dash","true".equals(args.getString("dash"))).apply();}
+            if(uhdTest)getTargetContext().getSharedPreferences("ntv-bl-instrumentation",0).edit().putInt("quality",120).apply();
             getTargetContext().startActivity(new Intent(getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));long end=SystemClock.elapsedRealtime()+30000;while(activity==null&&SystemClock.elapsedRealtime()<end)SystemClock.sleep(50);check(activity!=null,"Activity did not resume");SystemClock.sleep(2500);
+            if(channelTransition){
+                String origin=android.net.Uri.parse(args.getString("source")).getQueryParameter("apiOrigin");
+                onMain(()->{try{
+                    invoke(activity,"playQuickMedia",origin+"/video.mp4","Previous channel",null);
+                }catch(Exception e){throw new RuntimeException(e);}});
+                end=SystemClock.elapsedRealtime()+20000;
+                while(!Boolean.TRUE.equals(field(activity,"videoRenderingStarted"))&&SystemClock.elapsedRealtime()<end)SystemClock.sleep(100);
+                check(Boolean.TRUE.equals(field(activity,"videoRenderingStarted")),"Previous channel did not render a frame");
+            }
             onMain(new Runnable(){public void run(){try{
                 Channel channel=new Channel("1","BL 单 View","",args.getString("source"),null,null);ChannelCatalog.GROUPS=new ChannelCatalog.Group[]{new ChannelCatalog.Group("视频",ChannelCatalog.SOURCE_CUSTOM,new Channel[]{channel})};
                 for(String name:new String[]{"currentGroupIndex","currentChannelIndex","currentSourceIndex"}){Field f=MainActivity.class.getDeclaredField(name);f.setAccessible(true);f.setInt(activity,0);}Method launch=MainActivity.class.getDeclaredMethod("startChannel",int.class);launch.setAccessible(true);launch.invoke(activity,0);
+                if(channelTransition)check(((WebLastFrame)field(activity,"webLastFrame")).active(),"Transition did not cover the previous frame");
             }catch(Exception e){throw new RuntimeException(e);}}});
             String testVideo=args.getString("video");
             SharedPreferences expectedPrefs=getTargetContext().getSharedPreferences(account?"ntv-bl":"ntv-bl-instrumentation",0);
@@ -1340,6 +1425,10 @@ public final class BlPluginInstrumentation extends Instrumentation {
             }
             check(plugin!=null,"Requested BL JAR did not load into its preference namespace");
             root=(View)field(runtime,"view");if(!account&&testVideo==null)waitItems();
+            if(channelTransition){
+                check(!((WebLastFrame)field(activity,"webLastFrame")).active(),"Previous channel cover hid the loaded BL page");
+                result.putString("channelTransition","BL page visible after leaving a rendered video");
+            }
             end=SystemClock.elapsedRealtime()+20000;while((root.getWidth()==0||root.getHeight()==0||!root.isShown()||!root.hasWindowFocus())&&SystemClock.elapsedRealtime()<end)SystemClock.sleep(100);check(root.getWidth()>0&&root.getHeight()>0&&root.isShown()&&root.hasWindowFocus(),"Native root did not become visible/focused");SystemClock.sleep(600);
             check(field(runtime,"browser")==null,"Native channel created a WebView");check(field(field(plugin,"api"),"client")==NetworkClient.sharedClient(),"Plugin did not reuse host OkHttp");check(field(field(plugin,"api"),"prefs")==getTargetContext().getSharedPreferences(account?"ntv-bl":"ntv-bl-instrumentation",0),"Wrong account/preferences namespace");
             if(account){accountScenarios(result);code=-1;return;}
@@ -1352,17 +1441,25 @@ public final class BlPluginInstrumentation extends Instrumentation {
             screenshot("bl-home.png");
             if("true".equals(args.getString("errors"))){errorScenarios();result.putString("stream","PASS: HTTP 503, malformed JSON, business -352, failing CDN 403, native error-details UI/copy/BACK, recovery and credential redaction");code=-1;return;}
             boolean seekTest="true".equals(args.getString("seek")),vodTest="true".equals(args.getString("vod")),orderTest="true".equals(args.getString("order")),hiresTest="true".equals(args.getString("hires")),cacheTest="true".equals(args.getString("cache"));
-            boolean integrationTest="true".equals(args.getString("playbackIntegration")),dolbyTest="true".equals(args.getString("dolbyDirect"));
+            boolean dolbyTest="true".equals(args.getString("dolbyDirect"));
             boolean motionTest="true".equals(args.getString("danmakuMotion"));
-            if(!"true".equals(args.getString("real"))&&!seekTest&&!vodTest&&!orderTest&&!hiresTest&&!cacheTest&&!integrationTest&&!dolbyTest&&!motionTest){verifyBrowseIcons();browseNavigation();result.putString("icons","BBLL rail/card resources; no rail heading; measured 16:9 cover");}
+            if(!"true".equals(args.getString("real"))&&!seekTest&&!vodTest&&!orderTest&&!hiresTest&&!cacheTest&&!integrationTest&&!dolbyTest&&!motionTest&&!uhdTest){verifyBrowseIcons();browseNavigation();result.putString("icons","BBLL rail/card resources; no rail heading; measured 16:9 cover");}
             result.putLong("firstCardsMs",SystemClock.elapsedRealtime()-start);result.putInt("sdk",Build.VERSION.SDK_INT);result.putString("mode","true".equals(args.getString("smoke"))?"smoke":"full");
             Bundle focusStatus=new Bundle();View initialFocus=root.findFocus();focusStatus.putString("stream","BL_FOCUS "+(initialFocus==null?"null":initialFocus.getClass().getName()+":"+initialFocus.getContentDescription())+"\n");sendStatus(0,focusStatus);
             key(KeyEvent.KEYCODE_DPAD_RIGHT);key(KeyEvent.KEYCODE_DPAD_CENTER);waitRoute("detail");
             if(vodTest)armFault("expired_vod");
             click("播放");waitRoute("player");
             end=SystemClock.elapsedRealtime()+30000;Object player=null;while(SystemClock.elapsedRealtime()<end){player=field(plugin,"player");if(player!=null&&"playing".equals(field(player,"state")))break;SystemClock.sleep(100);}check(player!=null&&"playing".equals(field(player,"state")),"Player did not prepare");
-            final Object runningPlayer=player;Method position=player.getClass().getDeclaredMethod("position");position.setAccessible(true);SystemClock.sleep(1500);long p1=((Number)position.invoke(player)).longValue();SystemClock.sleep(800);long p2=((Number)position.invoke(player)).longValue();check(p2>p1,"Playback clock did not advance");
+            final Object runningPlayer=player;Method position=player.getClass().getDeclaredMethod("position");position.setAccessible(true);
+            long p1=playbackPosition(player),p2=p1;
+            end=SystemClock.elapsedRealtime()+8000;
+            while(p2<p1+500&&SystemClock.elapsedRealtime()<end){
+                SystemClock.sleep(150);
+                p2=playbackPosition(player);
+            }
+            check(p2>=p1+500,"Playback clock did not advance");
             Object engine=field(player,"engine");result.putString("engine",engine.getClass().getName());result.putLong("playbackMs",p2);
+            if(uhdTest){uhdPlayback(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(motionTest){danmakuMotion(player,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(seekTest){seekPlayback(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}
             if(vodTest){vodPlayback(player,engine,result);result.putString("stream","PASS: "+result);code=-1;return;}

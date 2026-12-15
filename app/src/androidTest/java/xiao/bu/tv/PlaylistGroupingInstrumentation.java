@@ -104,12 +104,60 @@ public final class PlaylistGroupingInstrumentation extends Instrumentation {
             try {manager.updateGroupStates(allOff);}catch(java.io.IOException expected){rejected=true;}
             if(!rejected)throw new AssertionError("last visible group could be hidden");
             equal(appended,new PlaylistManager(isolated).loadCached(),"failed group update rollback");
+            verifyDeletionWithUnavailableSources(isolated);
             verifyCctvOrder(isolated);
             result.putString("stream","PASS merged same-title groups, cross-source dedup/order/hide, legacy migration, new channel append, device/phone refresh, DB/raw cache recovery, stale revision and rollback\n"
+                    +"PASS deleted sources stay removed when remaining reads fail, with and without a usable cache\n"
                     +(android.os.Build.VERSION.SDK_INT>=19?ManagementChannelChecks.run(this,isolated,manager):"SKIP modern WebView drag checks on API <19; LegacyFull control phase covers legacy pages"));
         } catch(Throwable error) { code=1;result.putString("stream",android.util.Log.getStackTraceString(error)); }
         finish(code,result);
     }
+
+    private static void verifyDeletionWithUnavailableSources(Context context) throws Exception {
+        PlaylistManager manager = new PlaylistManager(context);
+        JSONObject deleted = source("remove-source", "待删除", "https://example.test/delete.m3u");
+        JSONObject cached = source("cached-source", "有缓存", "https://example.test/cached.m3u");
+        JSONObject offline = source("offline-source", "无缓存", "https://example.test/offline.m3u");
+        String group = "删除来源测试";
+        String header = "#EXTM3U\n";
+        byte[] empty = header.getBytes("UTF-8");
+        JSONArray lists = new JSONArray()
+                .put(new JSONObject().put("id", "remove-source").put("playlist",
+                        header + "#EXTINF:-1 group-title=\"" + group + "\",已删除的频道\nhttp://example.test/deleted\n"))
+                .put(new JSONObject().put("id", "cached-source").put("playlist",
+                        header + "#EXTINF:-1 group-title=\"" + group + "\",缓存频道\nhttp://example.test/cached\n"));
+        File deletedCache = context.getFileStreamPath("online-playlist-remove-source.txt");
+        ChannelCatalog.Group[] before = manager.applyMobileMerge(new JSONArray().put(deleted).put(cached).put(offline),
+                empty, lists, new JSONArray().put("offline-source")).groups;
+        if (groupCount(before, group) != 2 || !deletedCache.isFile()) {
+            throw new AssertionError("source deletion fixtures were not installed");
+        }
+
+        ChannelCatalog.Group[] retained = manager.applyMobileMerge(new JSONArray().put(cached).put(offline),
+                empty, new JSONArray(), new JSONArray().put("cached-source").put("offline-source")).groups;
+        if (!signature(retained).contains(group + ":缓存频道,;") || deletedCache.exists()) {
+            throw new AssertionError("deletion did not preserve only the surviving source cache");
+        }
+        equal(retained, new PlaylistManager(context).loadCached(), "removal with surviving cache after restart");
+
+        JSONArray remaining = new JSONArray().put(offline);
+        JSONArray failed = new JSONArray().put("offline-source");
+        ChannelCatalog.Group[] fallback = manager.applyMobileMerge(remaining, empty, new JSONArray(), failed).groups;
+        if (fallback.length == 0 || groupCount(fallback, group) != 0
+                || !manager.getSourcesJson().toString().equals(remaining.toString())
+                || context.getFileStreamPath("online-playlist-cached-source.txt").exists()) {
+            throw new AssertionError("deleting the last usable source must persist a built-in fallback");
+        }
+        PlaylistManager restarted = new PlaylistManager(context);
+        equal(fallback, restarted.loadCached(), "removal without surviving cache after restart");
+        try {
+            restarted.applyMobileMerge(remaining, empty, new JSONArray(), failed);
+            throw new AssertionError("empty refresh without a removal must still fail");
+        } catch (ControlRequestException expected) {
+            equal(fallback, restarted.loadCached(), "ordinary failed refresh preserves existing catalogue");
+        }
+    }
+
     private static void verifyCctvOrder(Context context) throws Exception {
         PlaylistManager manager=new PlaylistManager(context);
         StringBuilder text=new StringBuilder("#EXTM3U\n");

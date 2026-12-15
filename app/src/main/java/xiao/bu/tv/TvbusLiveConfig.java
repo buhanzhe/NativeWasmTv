@@ -29,9 +29,13 @@ final class TvbusLiveConfig {
             JSONObject saved = new JSONObject(prefs().getString(key, "{}"));
             if (!refresh && fingerprint.equals(saved.optString("fingerprint")))
                 return saved.getString("playlist").getBytes("UTF-8");
+            Object value = new JSONTokener(new String(bytes, "UTF-8").replace("\uFEFF", "")).nextValue();
+            if (isChannelList(value)) {
+                if (refresh && saved.has("cores")) prefs().edit().remove(key).apply();
+                return bytes;
+            }
             if (!refresh) throw new IOException("JSON 频道源需要先刷新以缓存子列表");
             Result result = new Result();
-            Object value = new JSONTokener(new String(bytes, "UTF-8").replace("\uFEFF", "")).nextValue();
             parse(value, location, null, result, 0);
             if (result.count == 0) throw new IOException("直播 JSON 中没有有效频道");
             JSONObject record = new JSONObject().put("location", location).put("fingerprint", fingerprint)
@@ -41,6 +45,27 @@ final class TvbusLiveConfig {
         } catch (IOException error) { throw error; }
         catch (Exception error) { throw new IOException("直播 JSON 格式无效：" + error.getMessage(), error); }
     }
+
+    private static boolean isChannelList(Object document) {
+        if (document instanceof JSONObject) {
+            JSONObject root = (JSONObject) document;
+            return root.optJSONArray("channels") != null && !root.has("groups") && !root.has("lives")
+                    && !root.has("core") && !root.has("url") && !root.has("urls");
+        }
+        if (!(document instanceof JSONArray)) return false;
+        JSONArray items = (JSONArray) document;
+        boolean hasChannelUrls = false;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null || item.has("groups") || item.has("lives") || item.has("core")) return false;
+            JSONArray urls = item.optJSONArray("urls");
+            if (urls != null && urls.opt(0) instanceof String) hasChannelUrls = true;
+            else if (item.has("urls") || !(item.opt("url") instanceof String)) return false;
+        }
+        // In a TVBus descriptor, a bare url points to a child playlist, and urls contains objects.
+        return hasChannelUrls;
+    }
+
     private static final class Result {
         final StringBuilder text = new StringBuilder("#EXTM3U\n");
         final JSONObject cores = new JSONObject();

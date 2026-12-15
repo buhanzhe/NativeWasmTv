@@ -25,7 +25,8 @@ public final class MulticastPlaylistInstrumentation extends Instrumentation {
             String[] addresses = {"rtp://225.1.2.47:10276", "udp://@239.1.2.3:1234", "RTP://[ff15::1234]:5004",
                     "udp://239.1.2.4:1234?localaddr=192.168.1.2&fifo_size=1000000",
                     "rtsp://10.254.216.130/PLTV/88888888/224/3221225621/10000100000000060000000000009742_0.smil?",
-                    "rtsp://user:password@192.168.1.1:554/live?token=a%2Bb&x=1,2"};
+                    "rtsp://user:password@192.168.1.1:554/live?token=a%2Bb&x=1,2",
+                    "tvbus://AbCd123", "TVBUS://abCd123"};
             JSONArray sources = new JSONArray();
             for (int i = 0; i < addresses.length; i++) {
                 check(MulticastPlaylist.valid(addresses[i]), "Rejected valid multicast " + addresses[i]);
@@ -68,8 +69,11 @@ public final class MulticastPlaylistInstrumentation extends Instrumentation {
                     contains(restored, "组播频道" + i, addresses[i]);
                 }
             }
-            for (String invalid : new String[] {"rtp://", "rtp://:1234", "udp://239.1.2.3:70000", "udp://239.1.2.3:0"})
+            for (String invalid : new String[] {"rtp://", "rtp://:1234", "udp://239.1.2.3:70000", "udp://239.1.2.3:0",
+                    "tvbus://", "tvbus://AbCd0", "tvbus://AbCd/123"})
                 check(!MulticastPlaylist.valid(invalid), "Accepted invalid endpoint " + invalid);
+            check(Channel.sameSourceUrl("TVBUS://AbCd123", "tvbus://AbCd123"), "Scheme casing changed the identity");
+            check(!Channel.sameSourceUrl("tvbus://AbCd123", "tvbus://abCd123"), "Merged case-sensitive TVBus tokens");
             result.putString("result", "PASS direct-address and uploaded TXT/M3U imports; RTP/UDP/RTSP, SMIL and empty query, @multicast, IPv6, URL parameters, BOM/CRLF, saved sources, restart, mobile reads, invalid ports; no network I/O");
             finish(-1, result);
         } catch (Throwable error) {

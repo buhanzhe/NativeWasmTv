@@ -18,21 +18,36 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
-/** Visible rows only: main-thread bookkeeping, bounded background I/O. */
+/** Visible rows have their own queue. A single low-priority scan shares in-flight requests. */
 final class ChannelLogoLoader {
     static final int MEMORY_BYTES = android.os.Build.VERSION.SDK_INT <= 19 ? 512 * 1024 : 1024 * 1024;
     static final int MAX_DIMENSION = 512;
+    private static final int FIRST_SCREEN = 12;
+    // Reserve room for a screen of ARGB thumbnails at the 56:30 display aspect.
+    private static final int HOT_EDGE = (int) Math.sqrt(MEMORY_BYTES * 56d / (FIRST_SCREEN * 30 * 4)) - 1;
     private static int targetEdge(android.content.Context context) {
         float scale = context instanceof xiao.bu.tv.skin.SharedTvUi.Viewport
                 ? ((xiao.bu.tv.skin.SharedTvUi.Viewport) context).themeScale()
                 : context.getResources().getDisplayMetrics().density;
         int requested = Math.max(64, Math.min(256, Math.round(56f * scale * 1.5f)));
         int edge = 64; while (edge < requested) edge *= 2;
-        return edge;
+        return Math.min(edge, Math.max(HOT_EDGE, Math.round(56f * scale)));
     }
     static String cacheKey(android.content.Context context, String name, String url) {
-        // A size revision prevents reusing old, visibly undersampled PNGs.
-        return "size-v2\n" + name.trim() + "\n" + url.trim() + "\n" + targetEdge(context);
+        return key(url.trim(), targetEdge(context));
+    }
+    private static String key(String url, int edge) { return "size-v3\n" + url + "\n" + edge; }
+    private static Bitmap thumbnail(Bitmap source, int edge) {
+        // Sampled decodes can still be nearly twice the desired width and height.
+        // Crop first so transparent padding cannot shrink the visible artwork.
+        Bitmap cropped = trimTransparent(source);
+        int width = cropped.getWidth(), height = cropped.getHeight();
+        float factor = Math.min(edge / (float) width, (edge * 30f / 56f) / height);
+        if (factor >= 1f) return cropped;
+        Bitmap result = Bitmap.createScaledBitmap(cropped, Math.max(1, Math.round(width * factor)),
+                Math.max(1, Math.round(height * factor)), true);
+        if (result != cropped) cropped.recycle();
+        return result;
     }
     private static Bitmap trimTransparent(Bitmap source) {
         if (!source.hasAlpha()) return source;
@@ -61,6 +76,9 @@ final class ChannelLogoLoader {
     private final LruCache<String, Long> failures = new LruCache<String, Long>(64);
     private final HashMap<String, Job> pending = new HashMap<String, Job>();
     private final ThreadPoolExecutor worker;
+    private final ThreadPoolExecutor warmer = new ThreadPoolExecutor(1, 1, 10L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<Runnable>(2), r -> new Thread(r, "channel-logo-prefetch"));
+    private volatile Sweep sweep;
     private ChannelLogoCache disk;
     private boolean closed;
     private volatile int generation;
@@ -69,6 +87,69 @@ final class ChannelLogoLoader {
         worker = new ThreadPoolExecutor(threads, threads, 10L, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<Runnable>(24), new ThreadPoolExecutor.AbortPolicy());
         worker.allowCoreThreadTimeOut(true);
+        warmer.allowCoreThreadTimeOut(true);
+    }
+    void prepare(android.content.Context context, ChannelCatalog.Group[] groups, EpgManager epg,
+                 int group, int selected) {
+        if (closed || groups.length == 0) return;
+        if (disk == null) disk = new ChannelLogoCache(context.getApplicationContext().getCacheDir());
+        if (sweep != null) warmer.remove(sweep);
+        sweep = new Sweep(groups, epg, Math.max(0, Math.min(group, groups.length - 1)),
+                selected, targetEdge(context), disk);
+        warmer.execute(sweep);
+    }
+
+    // Only one candidate at a time, even with thousands of imported channels. Group
+    // snapshots are immutable; matching aliases and checking files never touch Views.
+    private final class Sweep implements Runnable {
+        final ChannelCatalog.Group[] groups;
+        final EpgManager epg;
+        final int first, start, edge;
+        final ChannelLogoCache store;
+        final java.util.HashSet<String> seen = new java.util.HashSet<>();
+        int groupOffset, offset;
+        Sweep(ChannelCatalog.Group[] groups, EpgManager epg, int first, int selected, int edge,
+              ChannelLogoCache store) {
+            this.groups = groups; this.epg = epg; this.first = first; this.edge = edge; this.store = store;
+            start = Math.max(0, Math.min(selected - 4, groups[first].channels.length - FIRST_SCREEN));
+        }
+        @Override public void run() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            while (sweep == this && groupOffset < groups.length) {
+                Channel[] rows = groups[(first + groupOffset) % groups.length].channels;
+                if (offset >= rows.length) { groupOffset++; offset = 0; continue; }
+                boolean hot = groupOffset == 0 && offset < FIRST_SCREEN;
+                if (!hot && (offset == FIRST_SCREEN || offset % 64 == 0) && !store.hasRoom()) break;
+                Channel channel = rows[((groupOffset == 0 ? start : 0) + offset++) % rows.length];
+                String url = (epg == null ? channel.logoUrl : epg.logoFor(channel)).trim();
+                if ((!url.startsWith("https://") && !url.startsWith("http://")) || !seen.add(url)) continue;
+                String key = key(url, edge);
+                if (!hot && store.fresh(key, System.currentTimeMillis())) continue;
+                main.post(() -> enqueue(key, url, hot));
+                return;
+            }
+            main.post(() -> { if (sweep == this) sweep = null; });
+        }
+        void enqueue(String key, String url, boolean hot) {
+            if (sweep != this) return;
+            ChannelLogoCache.Entry entry = cache.get(key);
+            Long failed = failures.get(key);
+            long now = System.currentTimeMillis();
+            if (entry != null && entry.fresh(now) || failed != null && failed > now) {
+                warmer.execute(this);
+                return;
+            }
+            Job existing = pending.get(key);
+            if (existing != null) {
+                existing.pass = this;
+                existing.hot = hot;
+                return;
+            }
+            Job job = new Job(key, url, edge, generation, store);
+            job.pass = this; job.hot = hot;
+            pending.put(key, job);
+            warmer.execute(job);
+        }
     }
     private static final class Request {
         final ChannelLogoLoader owner;
@@ -91,7 +172,7 @@ final class ChannelLogoLoader {
         if (old instanceof Request) {
             Request request = (Request) old; request.cancelled = true;
             Job job = request.job;
-            if (job != null && !job.hasTargets()) {
+            if (job != null && job.pass == null && !job.hasTargets()) {
                 job.cancelled = true; worker.remove(job);
                 if (pending.get(job.key) == job) pending.remove(job.key);
             }
@@ -138,6 +219,8 @@ final class ChannelLogoLoader {
     }
     private final class Job implements Runnable {
         final String key, url; final int edge, epoch; final ChannelLogoCache store;
+        Sweep pass;
+        boolean hot;
         final ArrayList<Request> targets = new ArrayList<Request>();
         volatile boolean cancelled;
         Job(String key, String url, int edge, int epoch, ChannelLogoCache store) { this.key = key; this.url = url; this.edge = edge; this.epoch = epoch; this.store = store; }
@@ -153,10 +236,11 @@ final class ChannelLogoLoader {
         @Override public void run() {
             if (stopped()) return;
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            ChannelLogoCache.Entry found = store.read(key, System.currentTimeMillis());
-            if (found == null && !stopped()) {
-                HttpURLConnection connection = null;
-                try {
+            ChannelLogoCache.Entry found = null;
+            HttpURLConnection connection = null;
+            try {
+                found = store.read(key, System.currentTimeMillis());
+                if (found == null && !stopped()) {
                     // A total deadline also covers DNS, redirects and proxy retries.
                     connection = NetworkClient.openComponent(new URL(url), false, 4000);
                     connection.setConnectTimeout(2000); connection.setReadTimeout(2000);
@@ -184,29 +268,51 @@ final class ChannelLogoLoader {
                     options.inJustDecodeBounds = false;
                     Bitmap decoded = BitmapFactory.decodeByteArray(data, 0, data.length, options);
                     if (decoded != null && !stopped()) {
-                        decoded = trimTransparent(decoded);
+                        decoded = thumbnail(decoded, edge);
                         long saved = System.currentTimeMillis(); found = new ChannelLogoCache.Entry(decoded, saved);
-                        try { store.write(key, decoded, saved); } catch (java.io.IOException ignored) { }
+                        try { store.write(key, decoded, saved, this::stopped); } catch (java.io.IOException ignored) { }
                     }
-                } catch (Exception ignored) { /* An absent logo retains its aligned empty slot. */ }
-                finally { if (connection != null) connection.disconnect(); }
-            }
+                }
+            } catch (Exception ignored) { /* Leave this row without a logo. */ }
+            catch (OutOfMemoryError lowMemory) {
+                // Stop optional downloads on memory-constrained TV boxes.
+                main.post(() -> { if (epoch == generation) { sweep = null; cache.evictAll(); } });
+            } finally { if (connection != null) connection.disconnect(); }
             final ChannelLogoCache.Entry result = found;
             main.post(new Runnable() { @Override public void run() {
                 if (closed || stopped() || pending.get(key) != Job.this) return;
                 pending.remove(key);
                 if (result == null) failures.put(key, System.currentTimeMillis() + 60000L);
-                else { cache.put(key, result); failures.remove(key); }
+                else {
+                    if (pass == null || hot || hasTargets()) cache.put(key, result);
+                    else result.bitmap.recycle(); // Disk-only image, never handed to any View.
+                    failures.remove(key);
+                }
                 for (Request target : targets) { target.job = null; if (result != null) show(target, result); }
+                if (pass != null && pass == sweep) warmer.execute(pass);
             }});
         }
     }
+    void cancelVisible() {
+        java.util.Iterator<Job> jobs = pending.values().iterator();
+        while (jobs.hasNext()) {
+            Job job = jobs.next();
+            if (job.pass == null) { job.cancelled = true; worker.remove(job); jobs.remove(); }
+            for (Request target : job.targets) target.cancelled = true;
+            job.targets.clear();
+        }
+    }
     void cancelPending() {
+        sweep = null; warmer.getQueue().clear();
         generation++; for (Job job : pending.values()) job.cancelled = true;
         pending.clear(); worker.getQueue().clear();
     }
+    void reset() {
+        cancelPending(); disk = null;
+        cache.evictAll(); failures.evictAll();
+    }
     void close() {
-        closed = true; cancelPending(); worker.shutdownNow();
-        cache.evictAll(); failures.evictAll(); main.removeCallbacksAndMessages(null);
+        closed = true; reset(); worker.shutdownNow(); warmer.shutdownNow();
+        main.removeCallbacksAndMessages(null);
     }
 }

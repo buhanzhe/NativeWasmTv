@@ -89,6 +89,26 @@ function browser(page) {
 
 function test(name, fn) { fn(); passed++; console.log('PASS ' + name); }
 
+test('system cache uses actual size, confirmation, single submission and retry after failure', () => {
+  const b = browser('system'), c = b.context;
+  b.requests[0].respond({system:{},settings:{}});
+  const get = b.requests[1], label = b.elements.get('systemCacheSize');
+  assert.equal(get.url, '/api/system/cache'); assert.equal(get.method, 'GET');
+  get.respond({bytes:3072,images:1024,epg:2048});
+  assert.equal(label.textContent, '当前占用 3.0 KB');
+  let decide;
+  c.NtvDialogs.confirm = (message, callback) => { assert.match(message,/节目单 2.0 KB/); decide = callback; };
+  c.confirmCacheClear(); decide(false); assert.equal(b.requests.length, 2);
+  c.confirmCacheClear(); decide(true); c.confirmCacheClear();
+  assert.equal(b.requests.length, 3); assert.equal(b.requests[2].method, 'POST');
+  assert.equal(JSON.parse(b.requests[2].body).confirm, true);
+  b.requests[2].respond({bytes:12,clearedBytes:3060});
+  assert.equal(label.textContent, '当前占用 12 B');
+  c.updateSystemCache(false); b.requests[3].onerror(); c.confirmCacheClear();
+  assert.equal(b.requests[4].method, 'GET');
+  b.requests[4].respond({bytes:0}); c.confirmCacheClear(); assert.equal(b.requests.length, 5);
+});
+
 test('system logs save the selected filter as a direct file download', () => {
   const html = fs.readFileSync(path.join(root, 'pages/system.html'), 'utf8');
   assert.match(html, /onclick="saveAppLogs\(\)">保存(?:日志文件)?<\/button>/);
@@ -137,6 +157,34 @@ test('browser settings save core options without exposing rule details', () => {
   }
   assert.equal('webViewAutoCloseSniffed' in JSON.parse(save.body),false);
   assert.equal('webViewUserScript' in JSON.parse(save.body),false);
+});
+
+test('certificate errors are ignored by default and the global toggle is saved independently', () => {
+  const b = browser('browser');
+  const c = b.context;
+  b.requests[0].respond({settings: {}});
+  const toggle = c.document.getElementById('ignoreCertificateErrors');
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, false);
+
+  toggle.checked = false;
+  c.saveCertificatePolicy();
+  const request = b.requests.at(-1);
+  assert.equal(request.url, '/api/settings');
+  assert.deepEqual(JSON.parse(request.body), {ignoreCertificateErrors: false});
+  c.renderPageState();
+  assert.equal(toggle.checked, false);
+  assert.equal(toggle.disabled, true);
+  request.respond({message: 'failed'}, 500);
+  assert.equal(toggle.checked, true);
+  assert.equal(toggle.disabled, false);
+
+  toggle.checked = false;
+  c.saveCertificatePolicy();
+  b.requests.at(-1).respond({ok: true});
+  c.renderPageState();
+  assert.equal(c.state.settings.ignoreCertificateErrors, false);
+  assert.equal(toggle.checked, false);
 });
 
 test('lite preparse toggle is browser-only, preserves pending edits and rolls back failures', () => {
@@ -449,13 +497,47 @@ function localFileFixture() {
   const b=browser('channels'),c=b.context, stored=new Map();
   c.sessionStorage={setItem:(k,v)=>stored.set(k,v),getItem:k=>stored.get(k)};
   b.requests[0].respond({settings:{playlistSources:[{id:'local',name:'频道源 1',location:'',enabled:true}]}});
-  c.playlistFileTarget='local';
+  c.document.getElementById('playlistFilePicker').click=()=>{};
+  c.choosePlaylistFile(c.playlistSources[0]);
   c.renderPageState(); // The system picker is open during a state poll.
   let reader;
   c.FileReader=class { constructor(){ reader=this; } readAsArrayBuffer(file){this.file=file;this.readyState=1;} abort(){this.readyState=2;this.onabort();} };
   c.playlistFileSelected({files:[{name:'JoyPage.txt',size:200}]});
   return {b,c,reader,stored};
 }
+test('channel file import has a direct picker and adds a source only after upload succeeds', () => {
+  const page=fs.readFileSync(path.join(root,'pages/channels.html'),'utf8');
+  assert.match(page,/onclick="addLocalPlaylistSource\(\)"[^>]*>导入文件/);
+  const playlistPicker=page.match(/<input[^>]*id="playlistFilePicker"[^>]*>/)[0];
+  for (const extension of ['.txt','.m3u','.m3u8','.json','.html','.htm']) assert.ok(playlistPicker.includes(extension));
+  assert.match(page,/<input[^>]*id="ku9JsFilePicker"[^>]*accept="\.js,/);
+  const b=browser('channels'), c=b.context;
+  b.requests[0].respond({settings:{playlistSources:[]}});
+  const picker=c.document.getElementById('playlistFilePicker');
+  let opens=0;
+  picker.click=()=>{ opens++; };
+
+  c.addLocalPlaylistSource();
+  assert.equal(opens,1);
+  c.playlistFileSelected({files:[]});
+  assert.equal(c.playlistSources.length,0);
+
+  c.addLocalPlaylistSource();
+  c.playlistFileSelected({files:[{name:'频道.html',size:128}]});
+  assert.equal(c.playlistSources.length,0);
+  const failed=b.requests.at(-1);
+  assert.match(failed.url,/^\/api\/playlist\/upload\?/);
+  failed.respond({ok:false,message:'上传失败'},500);
+  assert.equal(c.playlistSources.length,0);
+
+  c.addLocalPlaylistSource();
+  c.playlistFileSelected({files:[{name:'频道.html',size:128}]});
+  b.requests.at(-1).respond({ok:true,name:'频道.html',location:'file:///saved/channels.playlist'});
+  assert.equal(c.playlistSources.length,1);
+  assert.equal(c.playlistSources[0].name,'频道');
+  assert.equal(c.playlistSources[0].location,'file:///saved/channels.playlist');
+  assert.equal(c.playlistSources[0]._editing,false);
+});
 test('local playlist upload retains its target through polls and saves the draft', () => {
   const {b,c,reader}=localFileFixture();
   assert.equal(c.playlistFileBusy,true);
@@ -494,6 +576,24 @@ test('uploaded local playlists refresh through the TV source API and reach the m
   assert.equal(payload.sources[0].location,location);
   assert.match(payload.sourcePlaylists[0].playlist,/测试频道/);
   assert.equal(b.requests.some(r=>r.url.startsWith('file:')),false);
+});
+
+test('JSON channel files preserve single URLs, multiple sources and channel metadata', () => {
+  const c=browser('channels').context;c.URL=URL;
+  const source={name:'频道.json',location:'file:///saved/channels.playlist'};
+  const address='webview://https://m.cnr.cn/#/radio?index=1&id=2';
+  const channels={channels:[{name:'测试电台',group:'广播',url:address,radio:true},
+    {name:'双线路频道',group:'测试',urls:['https://example.com/live.m3u8','rtmp://example.com/live'],
+      subtitleUrls:['https://example.com/sub.vtt'],catchups:[{catchup:'append','catchup-source':'?start={utc}'}]}]};
+  const parsed=c.parsePlaylistOnPhone('\uFEFF'+JSON.stringify(channels),source);
+  const merged=c.mergePhoneEntries([parsed]);
+  assert.equal(merged.channels.length,2);
+  assert.equal(merged.channels[0].urls[0],address);
+  assert.equal(merged.channels[0].radio,true);
+  assert.equal(merged.channels[1].urls.length,2);
+  assert.equal(merged.channels[1].catchups[0]['catchup-source'],'?start={utc}');
+  assert.equal(merged.channels[1].subtitleUrls[0],'https://example.com/sub.vtt');
+  assert.throws(()=>c.parsePlaylistOnPhone('{"plugins":[]}',source),/channels/);
 });
 
 test('a playlist preview uses the TV plain-text endpoint and stays clickable when an edited address loses focus', () => {
@@ -621,6 +721,44 @@ test('slow PHP sources remain pending past old timeout and succeed once', () => 
   cached.readyState=4;cached.status=200;cached.responseText='频道,http://example.com/live';
   cached.onreadystatechange();cached.onerror();b.runTimers(25000);
   assert.equal(calls,1);assert.equal(result,cached.responseText);
+});
+
+test('TV loopback subscriptions use the receiver and preserve ysp-live channels and catchup', () => {
+  const b = browser('channels'), c = b.context;
+  c.URL = URL;
+  const location = 'http://127.0.0.1:8767/all.m3u';
+  const stream = 'http://127.0.0.1:8767/cctv6.m3u8';
+  c.playlistSources = [{id:'ysp', name:'ysp-live', location, enabled:true}];
+  const first = b.requests.length;
+  c.mergeAndPushPlaylistSources();
+  const request = b.requests[first];
+  assert.equal(request.url, '/api/playlist/source?location=' + encodeURIComponent(location));
+  request.readyState = 4;
+  request.status = 200;
+  request.responseText = '#EXTM3U\n#EXT-X-APTV-PREVIEW: FALSE\n'
+    + '#EXTINF:-1 tvg-id="CCTV6" group-title="央视" catchup="append" catchup-days="7" '
+    + 'catchup-source="?playseek=' + '$' + '{(b)yyyyMMddHHmmss}-' + '$' + '{(e)yyyyMMddHHmmss}",CCTV-6 电影\n'
+    + stream + '\n';
+  request.onreadystatechange();
+  const merge = b.requests.find(r => r.url === '/api/playlist/merge');
+  const payload = JSON.parse(merge.body);
+  assert.equal(payload.sources[0].location, location);
+  assert.match(payload.playlist, /CCTV-6 电影/);
+  assert.match(payload.playlist, /catchup-days="7"/);
+  assert.ok(payload.playlist.includes(stream));
+  assert.ok(!b.requests.some(r => r.url === location));
+
+  for (const host of ['localhost', '127.0.0.2', '[::1]']) {
+    const source = {location:'http://' + host + ':8767/all.m3u'};
+    let error;
+    c.requestPlaylistText(source, e => { error = e; }, true);
+    const last = b.requests[b.requests.length - 1];
+    assert.equal(last.url, '/api/playlist/source?location=' + encodeURIComponent(source.location));
+    const count = b.requests.length;
+    last.onerror();
+    assert.ok(error);
+    assert.equal(b.requests.length, count);
+  }
 });
 
 test('phone fallback preserves server error and GitHub keeps short mirror budget', () => {
@@ -879,11 +1017,12 @@ test('RTP and UDP multicast survive TXT, M3U and legacy browser import', () => {
   assert.throws(() => c.cleanEpgUrls(), /组播地址不能作为节目单地址/);
 });
 
-test('direct multicast and RTMP sources merge and push as channels without HTTP playlist reads', () => {
+test('direct multicast, RTMP and TVBus sources push as channels without HTTP playlist reads', () => {
   const b = browser('channels'), c = b.context;
   c.state = {settings:{structuredPlaylistImport:true}};
   const rtmp = 'rtmp://stream.example.com:1935/live/Key?token=a%2Bb&x=1,2';
-  const urls = ['rtp://225.1.2.47:10276', 'udp://@239.1.2.3:1234', rtmp];
+  const tvbus = 'tvbus://AbCd123';
+  const urls = ['rtp://225.1.2.47:10276', 'udp://@239.1.2.3:1234', rtmp, tvbus];
   c.playlistSources = urls.map((location, i) => ({id:'live'+i, name:'直播'+i, location, enabled:true}));
   assert.equal(c.playlistAddressProblem(rtmp, true), '');
   assert.notEqual(c.playlistAddressProblem('rtmp://stream.example.com:70000/live/Key', true), '');
@@ -893,8 +1032,8 @@ test('direct multicast and RTMP sources merge and push as channels without HTTP 
   const payload = JSON.parse(merges[0].body);
   assert.deepEqual(payload.sources.map(row => row.location), urls);
   assert.deepEqual(payload.sourcePlaylists.map(row => row.channels[0].urls[0]), urls);
-  assert.equal(b.requests.filter(r => /playlist\/source|^(rtp|udp|rtmp):/.test(r.url)).length, 0);
-  c.epgUrls = [rtmp];
+  assert.equal(b.requests.filter(r => /playlist\/source|^(rtp|udp|rtmp|tvbus):/.test(r.url)).length, 0);
+  c.epgUrls = [tvbus];
   assert.throws(() => c.cleanEpgUrls(), /节目单地址/);
 });
 
@@ -1615,6 +1754,36 @@ test('confirming source deletion cannot remove a replacement row', () => {
   decide(true);
   assert.equal(c.playlistSources.length, 1);
   assert.equal(c.playlistSources[0], replacement);
+});
+test('a confirmed deletion reaches the TV when every remaining source fails', () => {
+  const b=browser('channels'),c=b.context;
+  const deleted={id:'deleted',name:'旧来源',location:'https://example.test/old.m3u',enabled:true};
+  const offline={id:'offline',name:'离线来源',location:'https://example.test/offline.m3u',enabled:true};
+  b.requests[0].respond({settings:{playlistSources:[deleted,offline],structuredPlaylistImport:true}});
+  c.requestPlaylistText=(source,done)=>{
+    assert.equal(source.id,'offline');
+    done(new Error('来源读取失败'));
+  };
+  c.removePlaylistSource(0);
+  c.mergeAndPushPlaylistSources();
+  const merge=b.requests.find(r=>r.url==='/api/playlist/merge');
+  assert.ok(merge,'deletion must be saved even with no newly parsed channels');
+  const payload=JSON.parse(merge.body);
+  assert.deepEqual(payload.sources,[offline]);
+  assert.deepEqual(payload.sourcePlaylists,[]);
+  assert.deepEqual(payload.failedSourceIds,['offline']);
+  assert.equal(payload.mergedSourceCount,0);
+  merge.respond({ok:true,jobId:'deletion'});
+  b.requests.at(-1).respond({state:'done',result:{ok:true,groupCount:2,channelCount:33,message:'已保存频道来源变更'}});
+  b.requests.at(-1).respond({ok:true});
+  assert.equal(b.elements.get('mergeTitle').textContent,'频道列表已刷新');
+  assert.equal(b.elements.get('configChannelStat').textContent,'33 个频道');
+  assert.match(b.elements.get('mergeDetail').textContent,/1 个来源待重试/);
+  assert.equal(c.playlistSources[0]._status,'来源读取失败');
+  assert.equal(c.mergeBusy,false);
+  c.mergeAndPushPlaylistSources();
+  assert.equal(b.requests.filter(r=>r.url==='/api/playlist/merge').length,1,
+    'an unchanged all-failed refresh must still preserve the existing catalogue');
 });
 test('phone merge preserves DIYP catchup templates separately for each live line', () => {
   const b=browser('channels'),c=b.context;

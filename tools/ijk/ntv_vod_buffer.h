@@ -20,4 +20,15 @@ static int ntv_vod_reserve_ms(int mode, int64_t cached_ms, int64_t elapsed_ms,
     if (reserve > remaining_ms) reserve = remaining_ms;
     return (int)reserve;
 }
+
+static int ntv_vod_initial_reserve_ms(int mode, int64_t cached_ms, int64_t elapsed_ms,
+                                      int64_t remaining_ms, int initial_buffer)
+{
+    // The queue already contains two seconds of every selected track, and the
+    // observed rate includes opening/probing. Keep the normal reserve on refill.
+    if (initial_buffer && mode == 2 && cached_ms >= 2000 && elapsed_ms > 0
+            && elapsed_ms <= cached_ms / 4 && remaining_ms > 0)
+        return remaining_ms < 2000 ? (int)remaining_ms : 2000;
+    return ntv_vod_reserve_ms(mode, cached_ms, elapsed_ms, remaining_ms);
+}
 #endif

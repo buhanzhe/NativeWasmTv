@@ -22,17 +22,20 @@ import java.util.*;
 class Check {
  static class Build {static String CPU_ABI="armeabi-v7a";static class VERSION {static int SDK_INT;} static class VERSION_CODES {static final int JELLY_BEAN=16,KITKAT=19,ICE_CREAM_SANDWICH_MR1=15;}}
  static class Uri {java.net.URI uri;static Uri parse(String s){Uri u=new Uri();u.uri=java.net.URI.create(s);return u;}String getPath(){return uri.getPath();}}
- static class Channel {boolean radio;}
+ static class Channel {boolean radio;static boolean isLocalMediaUrl(String url){return url!=null&&url.startsWith("file:");}}
  static class IjkMediaPlayer {static final int FFP_PROPV_DECODER_AVCODEC=1;int getVideoDecoder(){return 1;}}
  static final String DECODE_MODE_SOFTWARE="software",DECODE_MODE_AUTO="auto",PLAYER_ENGINE_SYSTEM="system";
  String decodeMode="auto",playerEngine="ijk",systemCodecFallbackUrl;int androidMp3FallbackRequestId=-1,playRequestId=5,systemCodecFallbackRequestId=-1,queries;
  Boolean hardwareVideoDecoderAvailable=Boolean.FALSE;
- boolean continuousTsEnabled;Object catchupProgram;static class Proxy {boolean finiteMedia(){return false;}}Proxy proxy;
+ boolean continuousTsEnabled;Object catchupProgram;static class Proxy {boolean canStartContinuousTs(String url){return false;}}Proxy proxy;
  int missingCodecSoftwareRetryRequestId=-1,sourceRequestId=5;
+ final java.util.concurrent.atomic.AtomicBoolean mpeg2SoftwareFallback=new java.util.concurrent.atomic.AtomicBoolean();
  void availableHardwareDecoderNames(){queries++;}
  static boolean isHttpHlsSource(String u){return u!=null&&u.endsWith(".m3u8");}
  static boolean isExplicitAudioSource(String u){return false;}
  boolean isNtVCastSource(String u){return u!=null&&u.startsWith("ntv:");}
+ boolean useLegacyDash(String u){return false;}
+ boolean useContinuousTs(){return continuousTsEnabled&&Build.VERSION.SDK_INT<24;}
  boolean useSystemDolbyVisionPlayer(){return false;}boolean useSystemAtmosPlayer(String u){return false;}
  boolean shouldUseSoftwareDecode(){return false;}
  METHODS
@@ -49,6 +52,9 @@ class Check {
    check(c.rejects(c.software(false,false))==(sdk>=16&&sdk<=19),"Expected software must survive onPrepared API"+sdk);
    check(c.rejects(false)==(sdk<=19),"Unexpected legacy hardware failure remains guarded API"+sdk);
    check(!c.rejects(true),"Selected software must survive onPrepared API"+sdk);
+   c.mpeg2SoftwareFallback.set(true);
+   check(!c.rejects(false),"Expected MPEG-2 software fallback must survive onPrepared API"+sdk);
+   c.mpeg2SoftwareFallback.set(false);
    c.missingCodecSoftwareRetryRequestId=5;
    check(c.software(true,false),"Confirmed missing HEVC permits the single software retry API"+sdk);
    c.missingCodecSoftwareRetryRequestId=-1;

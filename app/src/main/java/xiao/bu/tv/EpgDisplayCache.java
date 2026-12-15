@@ -22,13 +22,10 @@ final class EpgDisplayCache {
     List<EpgManager.Program> programsForDay(List<EpgManager.Program> programs,long day,double catchupDays) {
         // EpgManager publishes complete snapshots, never mutating a published list.
         // Identity is an O(1) cache check; a refreshed guide has new list identities.
-        java.util.Calendar end = java.util.Calendar.getInstance();
-        end.setTimeInMillis(day);
-        end.add(java.util.Calendar.DATE, 1);
-        long nextDay = end.getTimeInMillis();
         if (source == programs && displayedDay == day && displayedDays==catchupDays) {
             return displayed;
         }
+        long nextDay = EpgGuideDays.nextDay(day);
         List<EpgManager.Program> result = programs;
         if (programs == null || programs.isEmpty()) {
             result = Collections.emptyList();

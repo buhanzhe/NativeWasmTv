@@ -140,6 +140,13 @@ class FlowTests(unittest.TestCase):
                     self.assertEqual(response.status,206)
                     self.assertEqual(response.read(),b'2345')
                     self.assertEqual(response.headers['Content-Range'],'bytes 2-5/10')
+                with urlopen(Request(base+'/video.mp4', method='HEAD')) as response:
+                    self.assertEqual(response.headers['Content-Length'], '10')
+                    self.assertEqual(response.read(), b'')
+                (Path(directory)/'stream.ts').write_bytes(b'0' * 188)
+                with urlopen(Request(base+'/stream.ts', method='HEAD')) as response:
+                    self.assertEqual(response.headers['Content-Type'], 'video/mp2t')
+                    self.assertNotIn('Content-Length', response.headers)
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base+'/epg/unit.xml')
                 self.assertEqual(error.exception.code,503)

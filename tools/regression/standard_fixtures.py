@@ -63,6 +63,9 @@ class FixtureServer:
             def log_message(self, *_):
                 pass
 
+            def do_HEAD(self):
+                self.do_GET()
+
             def do_GET(self):
                 path = urlsplit(self.path).path
                 with owner.lock:
@@ -103,8 +106,28 @@ class FixtureServer:
                 file = (owner.directory / path.lstrip('/')).resolve()
                 if not file.is_relative_to(owner.directory) or not file.is_file():
                     return self.reply(404, b'Not found', 'text/plain')
+                if path == '/stream.ts':
+                    # Feed the 40-second fixture at its average rate, without Content-Length.
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'video/mp2t')
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    if self.command == 'HEAD':
+                        return
+                    start, sent, rate = time.monotonic(), 0, file.stat().st_size / 40
+                    try:
+                        with file.open('rb') as source:
+                            while block := source.read(188 * 48):
+                                self.wfile.write(block)
+                                sent += len(block)
+                                time.sleep(max(0, sent / rate - (time.monotonic() - start) - .35))
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        pass
+                    return
                 types = {'.mp4': 'video/mp4', '.m3u8': 'application/vnd.apple.mpegurl',
-                         '.ts': 'video/mp2t', '.html': 'text/html; charset=utf-8'}
+                         '.ts': 'video/mp2t', '.html': 'text/html; charset=utf-8', '.js': 'application/javascript',
+                         '.flv': 'video/x-flv', '.mpd': 'application/dash+xml', '.m4s': 'video/iso.segment',
+                         '.json': 'application/json', '.cjs': 'application/json'}
                 body = file.read_bytes()
                 status, headers = 200, {}
                 range_header = self.headers.get('Range', '')
@@ -128,13 +151,15 @@ class FixtureServer:
             def reply(self, status, body, content_type, headers=None):
                 self.send_response(status)
                 for key, value in {'Content-Type': content_type, 'Content-Length': str(len(body)),
-                                   'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes',
+                                   'Cache-Control': 'no-store', 'Accept-Ranges': 'bytes', 'Connection': 'close',
                                    **(headers or {})}.items():
                     self.send_header(key, value)
                 self.end_headers()
+                if self.command == 'HEAD':
+                    return
                 try:
                     self.wfile.write(body)
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
         self.server = ThreadingHTTPServer((host, port), Handler)

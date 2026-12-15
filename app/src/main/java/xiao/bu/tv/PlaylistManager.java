@@ -519,7 +519,10 @@ final class PlaylistManager {
                 }
                 fetched.add(new LoadedSource(source, bytes));
             }
-            if (fetched.isEmpty()) throw new ControlRequestException(400,"没有可用频道源，已保留上次频道列表");
+            // A confirmed source removal still takes effect when only the built-in list is usable.
+            if (fetched.isEmpty() && removedSources(previous, sources).isEmpty()) {
+                throw new ControlRequestException(400, "没有可用频道源，已保留上次频道列表");
+            }
             List<LoadedSource> identities=new ArrayList<>();
             for(LoadedSource source:fetched){
                 identities.add(source);
@@ -529,6 +532,7 @@ final class PlaylistManager {
             ChannelCatalog.Group[] unchanged = unchangedCatalog(fingerprint);
             if (unchanged != null) {
                 saveSources(sources);
+                deleteRemovedCaches(previous, sources);
                 context.deleteFile(MOBILE_MERGED_FILE);
                 rememberEmbeddedEpgUrl(discoverFirstEpgUrl(fetched));
                 return new UpdateResult(rememberAndFilterGroups(unchanged),enabledCount,warnings);
@@ -1011,7 +1015,7 @@ final class PlaylistManager {
             }
             if (!isSupportedLocation(location)) {
                 throw new JSONException("“" + (name.length() == 0 ? "频道源" : name)
-                        + "”需要频道列表地址、本地文件或完整的 RTP/UDP/RTSP/RTMP 频道地址");
+                        + "”需要频道列表地址、本地文件或完整的 RTP/UDP/RTSP/RTMP/TVBus 频道地址");
             }
             if (name.length() == 0) {
                 name = "频道源 " + (result.size() + 1);
@@ -1041,18 +1045,24 @@ final class PlaylistManager {
         editor.apply();
     }
 
-    private void deleteRemovedCaches(List<Source> previous, List<Source> current) {
+    private static List<Source> removedSources(List<Source> previous, List<Source> current) {
         Set<String> retained = new HashSet<String>();
         for (Source source : current) {
             retained.add(source.id);
         }
+        List<Source> removed = new ArrayList<Source>();
         for (Source source : previous) {
-            if (!retained.contains(source.id)) {
-                context.deleteFile(cacheFile(source));
-                preferences.edit().remove(cacheMetadataKey(source)).apply();
-                if ("legacy".equals(source.id)) {
-                    context.deleteFile(LEGACY_CACHE_FILE);
-                }
+            if (!retained.contains(source.id)) removed.add(source);
+        }
+        return removed;
+    }
+
+    private void deleteRemovedCaches(List<Source> previous, List<Source> current) {
+        for (Source source : removedSources(previous, current)) {
+            context.deleteFile(cacheFile(source));
+            preferences.edit().remove(cacheMetadataKey(source)).apply();
+            if ("legacy".equals(source.id)) {
+                context.deleteFile(LEGACY_CACHE_FILE);
             }
         }
     }
@@ -1629,6 +1639,7 @@ final class PlaylistManager {
 
     private static ChannelCatalog.Group[] parse(byte[] bytes, String base) throws IOException {
         String text = decode(bytes);
+        if (JsonChannelPlaylist.isDocument(text)) return JsonChannelPlaylist.parseDocument(text, base);
         Map<String, ChannelBucket> groups = new LinkedHashMap<String, ChannelBucket>();
         String currentGroup = "在线频道";
         String pendingName = null;

@@ -38,6 +38,7 @@ class ChannelSourceFailureCheck {
  void logSelectedChannelUrl(int i){}void startResolvedPlayer(Channel c,String u,boolean d){}
  String playbackResolutionMode(){return "high";}boolean retryWarmedSource(int i){return false;}
  int playRequestId=1;boolean rememberChannelSource;Channel quickChannel;
+ boolean ownsChannelPresentation(int id){return id==playRequestId;}
  static class Memory {void rememberSource(String key,String url){throw new AssertionError("Disabled memory must not write");}}
  Memory playbackMemory=new Memory();Object currentGroup(){return null;}String playbackMemoryKey(Object group,Channel c){return "key";}
  void recordLoadError(String s){}boolean refreshContinuousHttpPlayback(int id,String s){return false;}boolean refreshYangshipinPlayback(int id,String s){return false;}
@@ -48,10 +49,12 @@ class ChannelSourceFailureCheck {
  Channel currentChannel(){return channel;}
  boolean isDeviceNetworkDisconnected(){return offline;}
  boolean returnFromFailedSniffedPlayback(String s){return false;}
+ boolean returnFromFailedJarPlayback(String s){return false;}
  void cancelChannelManifest(){}void clearPendingPlayer(){}void cancelCustomSourceTimeout(){}
  void releasePlayer(){releasePlayer(false);}void releasePlayer(boolean keep){released=true;}
  boolean showStoppedRadioArtwork(Channel c){return false;}
  void abortChannelSwitchAnimation(){}void hideLoading(){}void showChannelBar(String n,String s){status=s;}
+ void showPlaybackNotice(String message){status=message;}
  void cancelPendingRelativeSwitch(){}void clearNumericChannelInput(){}void resetPlaybackRecoveryState(){}
  void startChannel(int index){if(index!=7)throw new AssertionError("Selection changed");starts++;}
  METHODS

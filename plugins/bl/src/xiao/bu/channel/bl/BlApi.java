@@ -257,7 +257,11 @@ final class BlApi {
         final boolean more;
         final String offset;
         final long total;
-        Page(JSONArray rows,boolean more,String offset,long total){this.rows=rows;this.more=more;this.offset=offset;this.total=total;}
+        final String emptyNotice;
+        Page(JSONArray rows,boolean more,String offset,long total){this(rows,more,offset,total,"");}
+        Page(JSONArray rows,boolean more,String offset,long total,String emptyNotice){
+            this.rows=rows;this.more=more;this.offset=offset;this.total=total;this.emptyNotice=emptyNotice;
+        }
     }
     Page dynamic(int page,String offset)throws Exception{
         requireLogin();
@@ -267,8 +271,36 @@ final class BlApi {
         return new Page(array(feed,"items"),feed.optBoolean("has_more")&&!next.isEmpty()&&!next.equals(offset),next,-1);
     }
     JSONArray favoriteFolders()throws Exception{requireLogin();return array(data(get("/x/v3/fav/folder/created/list-all","up_mid",""+uid())),"list");}
+    Page publicFolders(long mid)throws Exception{
+        if(mid<=0)throw new IllegalArgumentException("UP 主 ID 无效");
+        JSONArray list;
+        try{
+            list=array(data(get("/x/v3/fav/folder/created/list-all","up_mid",Long.toString(mid))),"list");
+        }catch(ApiException error){
+            if(error.code!=-403)throw error;
+            return new Page(new JSONArray(),false,"",-1,"当前账号无权查看这位 UP 主的收藏夹列表");
+        }
+        JSONArray visible=new JSONArray();
+        for(int i=0;i<list.length();i++){
+            JSONObject folder=list.optJSONObject(i);
+            if(folder!=null&&folder.optLong("id")>0&&(folder.optInt("attr")&1)==0
+                    &&!folder.optBoolean("is_private"))visible.put(folder);
+        }
+        if(visible.length()>0)return new Page(visible,false,"",visible.length());
+        // A public folder and a public list on the creator's profile are separate
+        // settings. Empty results alone do not establish that no folders exist.
+        String notice="当前看不到这位 UP 主的公开收藏夹";
+        try{
+            JSONObject privacy=data(get("/x/space/setting","mid",Long.toString(mid))).optJSONObject("privacy");
+            int flag=privacy==null?-1:privacy.optInt("fav_video",-1);
+            if(flag==0)notice="这位 UP 主已隐藏空间中的收藏夹列表";
+            else if(flag==1)notice="这位 UP 主暂无公开收藏夹";
+        }catch(java.io.IOException unavailable){
+            // This optional lookup must not turn a successful list request into an error.
+        }
+        return new Page(visible,false,"",-1,notice);
+    }
     Page favorites(long id,int page)throws Exception{
-        requireLogin();
         JSONObject folder=data(get("/x/v3/fav/resource/list","media_id",Long.toString(id),
                 "pn",Integer.toString(page),"ps","20","type","0"));
         JSONArray medias=array(folder,"medias"),videos=new JSONArray();
@@ -298,7 +330,16 @@ final class BlApi {
     JSONArray seasons(int page,int seasonType)throws Exception{return array(seasonIndex(page,seasonType),"list");}
     JSONObject season(long id)throws Exception{return data(get("/pgc/view/web/season","season_id",""+id));}
     JSONObject episodePlay(long episode,long cid,int quality)throws Exception{return data(get("/pgc/player/web/playurl","ep_id",""+episode,"cid",""+cid,"qn",""+quality,"fnval","1","fourk","0"));}
-    JSONArray comments(long aid,int page)throws Exception{return array(data(get("/x/v2/reply","type","1","oid",""+aid,"pn",""+page,"ps","20","sort","2")),"replies");}
+    Page commentPage(long aid,long root,int page)throws Exception{
+        JSONObject result=root>0
+                ?get("/x/v2/reply/reply","type","1","oid",Long.toString(aid),"root",Long.toString(root),"pn",Integer.toString(page),"ps","20")
+                :get("/x/v2/reply","type","1","oid",Long.toString(aid),"pn",Integer.toString(page),"ps","20","sort","2");
+        JSONObject d=data(result),meta=d.optJSONObject("page");
+        JSONArray rows=array(d,"replies");
+        long count=meta==null?-1:meta.optLong("count",-1);
+        int size=meta==null?20:Math.max(1,meta.optInt("size",20));
+        return new Page(rows,rows.length()>=size&&(count<0||(long)page*size<count),"",count);
+    }
     JSONArray subtitles(String bvid,long cid)throws Exception{JSONObject sub=data(get("/x/player/wbi/v2","bvid",bvid,"cid",""+cid)).optJSONObject("subtitle");return array(sub,"subtitles");}
     JSONArray live(int page)throws Exception{return array(data(get(LIVE,"/xlive/web-interface/v1/webMain/getMoreRecList",map("platform","web","page",""+page),false)),"recommend_room_list");}
     JSONArray liveAreas()throws Exception{

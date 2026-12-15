@@ -17,8 +17,16 @@ final class BlMediaProxy implements Closeable {
         final String remote;
         final BlDiskBuffer disk;
         final AtomicLong mediaBytes;
+        volatile BlMp4Prefix prefix;
+        private boolean captured;
         Route(String remote, BlDiskBuffer disk, AtomicLong mediaBytes) {
             this.remote=remote;this.disk=disk;this.mediaBytes=mediaBytes;
+        }
+        synchronized boolean beginCapture(byte[] headers,long length){
+            if(captured)return false;
+            captured=true;
+            prefix=new BlMp4Prefix(headers,length);
+            return true;
         }
     }
     private final Map<String,Route> urls=Collections.synchronizedMap(new LinkedHashMap<String,Route>(128,.75f,true){protected boolean removeEldestEntry(Map.Entry<String,Route> entry){return size()>1024;}});
@@ -59,6 +67,13 @@ final class BlMediaProxy implements Closeable {
             // Some servers compress regular requests. Cached ranges use the unencoded entity.
             if(asked!=null)upstream=upstream.newBuilder().header("Accept-Encoding","identity").build();
             if(asked!=null&&replay(socket,route,upstream,asked,key,session,requestEpoch))return;
+            boolean probe=route.disk!=null&&android.os.Build.VERSION.SDK_INT<16&&!head
+                    &&upstream.header("Range")==null&&upstream.header("If-Range")==null;
+            BlMp4Prefix cached=probe?route.prefix:null;
+            // Stagefright closes its probes after a few KB. A local disconnect here
+            // exits serve() without a second CDN GET or a transport error.
+            int sent=cached==null?0:cached.replay(socket);
+            if(sent>0&&!active(key,requestEpoch))return;
             response=open(upstream,session,route.mediaBytes);
             if(!active(key,requestEpoch))return;
             ResponseBody body=response.body();if(body==null){error(socket,502);return;}
@@ -67,13 +82,24 @@ final class BlMediaProxy implements Closeable {
             OutputStream out=socket.getOutputStream();StringBuilder headers=new StringBuilder("HTTP/1.1 "+response.code()+" "+(response.isSuccessful()?"OK":"Upstream")+"\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: "+(rewritten!=null?"application/vnd.apple.mpegurl":type)+"\r\n");
             long length=rewritten==null?body.contentLength():rewritten.length;if(head)try{length=Long.parseLong(response.header("Content-Length","-1"));}catch(NumberFormatException ignored){length=-1;}if(length>=0)headers.append("Content-Length: ").append(length).append("\r\n");
             for(String headerName:new String[]{"Content-Range","Accept-Ranges"}){String value=response.header(headerName);if(value!=null&&rewritten==null)headers.append(headerName).append(": ").append(value).append("\r\n");}
-            out.write(headers.append("\r\n").toString().getBytes("US-ASCII"));
+            byte[] headerBytesOut=headers.append("\r\n").toString().getBytes("US-ASCII");
+            boolean mp4=probe&&!playlist&&response.code()==200&&length>BlMp4Prefix.LIMIT
+                    &&type.split(";",2)[0].trim().equalsIgnoreCase("video/mp4")
+                    &&response.header("Content-Range")==null&&response.header("Content-Encoding")==null;
+            if(sent>0){
+                if(!mp4)return;
+                cached.verify(body.byteStream(),length,sent,new byte[8192]);
+                cached=null;
+            }else out.write(headerBytesOut);
             if(!head){
                 if(rewritten!=null)out.write(rewritten);
                 else{
                     BlMediaRange range=asked==null||playlist?null:mp4Range(response,asked);
                     BlDiskBuffer.Resource resource=range==null?null:route.disk.observe(remote,response,range);
-                    copy(body,out,new byte[32768],route.disk,resource,range==null?0:range.start,range==null?-1:range.end-range.start+1);
+                    Route capture=mp4&&sent==0&&route.beginCapture(headerBytesOut,length)?route:null;
+                    try{
+                        copy(body,out,new byte[32768],route.disk,resource,range==null?sent:range.start,range==null?-1:range.end-range.start+1,capture);
+                    }finally{if(capture!=null)capture.prefix=null;}
                 }
             }
             out.flush();
@@ -136,7 +162,7 @@ final class BlMediaProxy implements Closeable {
                         route.disk.invalidate(resource);
                         throw new IOException("MP4 缓冲片段对应的媒体已变化");
                     }
-                    copy(response.body(),out,buffer,route.disk,resource,position,range.end-position+1);
+                    copy(response.body(),out,buffer,route.disk,resource,position,range.end-position+1,null);
                     position=range.end+1;
                 }finally{release(response);}
             }
@@ -148,13 +174,17 @@ final class BlMediaProxy implements Closeable {
     }
 
     private void copy(ResponseBody body,OutputStream out,byte[] buffer,BlDiskBuffer disk,
-                      BlDiskBuffer.Resource resource,long position,long remaining)throws IOException{
+                      BlDiskBuffer.Resource resource,long position,long remaining,Route capture)throws IOException{
         InputStream stream=body.byteStream();
         while(!closed&&remaining!=0){
             int count=stream.read(buffer,0,remaining<0?buffer.length:(int)Math.min(buffer.length,remaining));
             if(count<0){
                 if(remaining>0)throw new EOFException("MP4 分片读取未完成");
                 return;
+            }
+            if(capture!=null){
+                capture.prefix.append(buffer,count);
+                if(position+count>=2*1024*1024){capture.prefix=null;capture=null;}
             }
             out.write(buffer,0,count);
             if(resource!=null)disk.offer(resource,position,buffer,0,count);

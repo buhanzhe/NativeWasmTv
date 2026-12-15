@@ -64,6 +64,15 @@ public class LiveConfigCheck {
    check(!config.find("one","tvbus://CaseSensitive123",sources).toString().equals("{}"));
    config.expand("One,tvbus://CaseSensitive123".getBytes("UTF-8"),base,true);
    check(config.find("one","tvbus://CaseSensitive123",sources).length()==0);
+   byte[] channelFile="{\"channels\":[{\"name\":\"频道\",\"url\":\"https://example.org/live.m3u8\"}]}".getBytes("UTF-8");
+   check(Arrays.equals(channelFile,config.expand(channelFile,base,true)));
+   check(Arrays.equals(channelFile,config.expand(channelFile,base,false)));
+   byte[] channelArray="[{\"name\":\"频道\",\"urls\":[\"https://example.org/live.m3u8\"]}]".getBytes("UTF-8");
+   check(Arrays.equals(channelArray,config.expand(channelArray,base,true)));
+   int before=reads.get();
+   byte[] indirect=new JSONArray().put(new JSONObject().put("name","Provider").put("url","./lists/child.txt")).toString().getBytes("UTF-8");
+   check(new String(config.expand(indirect,base,true),"UTF-8").contains("Updated"));
+   check(reads.get()==before+1);
    try(TvbusAuthReply auth=new TvbusAuthReply("{\"fixture\":true}")) {
     HttpURLConnection connection=(HttpURLConnection)new URL(auth.url()+"?request=1").openConnection();
     connection.setDoOutput(true);connection.getOutputStream().write("request".getBytes("UTF-8"));

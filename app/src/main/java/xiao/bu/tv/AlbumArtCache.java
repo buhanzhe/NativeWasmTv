@@ -106,6 +106,12 @@ final class AlbumArtCache implements Closeable {
 
     synchronized void remove(String key) throws IOException { disk.remove(key); order.remove(key); }
 
+    synchronized void clear() throws IOException {
+        disk.evictAll();
+        order.clear();
+        disk.flush();
+    }
+
     private void trim(long incoming) throws IOException {
         disk.flush();
         while (!order.isEmpty() && directoryBytes() + incoming > limit) {

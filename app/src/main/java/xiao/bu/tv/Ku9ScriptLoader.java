@@ -1,15 +1,26 @@
 package xiao.bu.tv;
 
 import android.app.Activity;
-import xiao.bu.tv.AppLog;
+import android.os.SystemClock;
+import android.util.LruCache;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 /** Locates local scripts and maintains the short-lived online script cache. */
@@ -18,6 +29,13 @@ final class Ku9ScriptLoader {
     private static final String SCRIPT_DIRECTORY = "js";
     private static final int MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
     private static final long ONLINE_CACHE_MS = 30L * 60L * 1000L;
+    private static final int DOWNLOAD_TIMEOUT_MS = 7000;
+    private static final long RETRY_DELAY_MS = 12000L;
+    private static final String DOWNLOAD_TIMED_OUT = "酷9脚本下载超时";
+    private static final ThreadPoolExecutor DOWNLOADER = new ThreadPoolExecutor(2, 2, 30,
+            TimeUnit.SECONDS, new ArrayBlockingQueue<>(4), task -> new Thread(task, "ku9-script-download"));
+    private static final ConcurrentHashMap<File, FutureTask<String>> DOWNLOADS = new ConcurrentHashMap<>();
+    private static final LruCache<File, DownloadFailure> RECENT_FAILURES = new LruCache<>(32);
     private static final Pattern SAFE_NAME = Pattern.compile(
             "[\\p{L}\\p{N}\\p{M}_.-]+\\.js", Pattern.CASE_INSENSITIVE);
 
@@ -139,7 +157,7 @@ final class Ku9ScriptLoader {
         if (localPlaceholder) {
             return readLocal(fileName);
         }
-        return loadOnlineCache(GithubProxy.apply(activity, withoutQuery(uri)));
+        return loadOnlineCache(withoutQuery(uri));
     }
 
     static boolean isSafeScriptName(String fileName) {
@@ -157,32 +175,113 @@ final class Ku9ScriptLoader {
 
     private String loadOnlineCache(String url) throws IOException {
         File directory = new File(activity.getCacheDir(), "ku9-scripts");
-        File file = new File(directory, md5(url) + ".js");
-        long age = System.currentTimeMillis() - file.lastModified();
-        if (file.isFile() && age >= 0 && age < ONLINE_CACHE_MS) {
-            try {
-                AppLog.i(TAG,"Online script cache hit ageMs="+age);
-                return readFile(file);
-            } catch (IOException error) {
-                AppLog.w(TAG, "Unable to read script cache " + file, error);
+        String github = GithubProxy.githubSource(url);
+        File file = new File(directory, md5(github == null ? url : github) + ".js");
+        File cached = file;
+        // Earlier versions keyed GitHub cache files by the selected accelerator.
+        if (!file.isFile() && github != null) {
+            for (String route : GithubProxy.candidates(github)) {
+                File previous = new File(directory, md5(route) + ".js");
+                if (previous.isFile()) {
+                    cached = previous;
+                    break;
+                }
             }
         }
+        String script = readCached(cached, true);
+        if (script != null) return script;
+
         try {
-            String script = Ku9HttpClient.getText(url, null, MAX_SCRIPT_BYTES);
-            writeCache(directory, file, script);
-            return script;
+            return awaitDownload(url, file);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("酷9脚本加载已取消");
         } catch (IOException networkError) {
-            if (file.isFile()) {
-                try {
-                    AppLog.w(TAG, "Refresh failed; using stale script cache " + url,
-                            networkError);
-                    return readFile(file);
-                } catch (IOException cacheError) {
-                    AppLog.w(TAG, "Unable to read stale script cache " + file, cacheError);
-                }
+            script = readCached(cached, false);
+            if (script != null) {
+                AppLog.i(TAG, "Refresh failed; using cached script: " + networkError.getMessage());
+                return script;
             }
             throw networkError;
         }
+    }
+
+    private static String readCached(File file, boolean freshOnly) {
+        long age = System.currentTimeMillis() - file.lastModified();
+        if (!file.isFile() || (freshOnly && (age < 0 || age >= ONLINE_CACHE_MS))) return null;
+        try {
+            String script = readFile(file);
+            return script.isEmpty() ? null : script;
+        } catch (IOException error) {
+            AppLog.w(TAG, "Unable to read script cache " + file, error);
+            return null;
+        }
+    }
+
+    private static String awaitDownload(String url, File file) throws IOException, InterruptedException {
+        FutureTask<String> task = DOWNLOADS.get(file);
+        if (task == null) {
+            DownloadFailure failure = RECENT_FAILURES.get(file);
+            if (failure != null && SystemClock.elapsedRealtime() < failure.retryAt) {
+                throw new IOException(failure.message);
+            }
+            FutureTask<String> candidate = new FutureTask<String>(() -> download(url, file)) {
+                @Override protected void done() { DOWNLOADS.remove(file, this); }
+            };
+            task = DOWNLOADS.putIfAbsent(file, candidate);
+            if (task == null) {
+                task = candidate;
+                try {
+                    DOWNLOADER.execute(task);
+                } catch (RejectedExecutionException busy) {
+                    task.cancel(false);
+                    throw new IOException("酷9脚本下载繁忙，请稍后重试", busy);
+                }
+            }
+        }
+        try {
+            return task.get(DOWNLOAD_TIMEOUT_MS + 500L, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException timeout) {
+            // A system DNS lookup can outlive the socket deadline. All callers
+            // must see the same timeout even if that worker is still unwinding.
+            RECENT_FAILURES.put(file, new DownloadFailure(DOWNLOAD_TIMED_OUT));
+            task.cancel(true);
+            DOWNLOADER.remove(task);
+            throw new IOException(DOWNLOAD_TIMED_OUT, timeout);
+        } catch (CancellationException cancelled) {
+            DownloadFailure failure = RECENT_FAILURES.get(file);
+            throw new IOException(failure == null ? "酷9脚本下载繁忙，请稍后重试" : failure.message, cancelled);
+        } catch (ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException("酷9脚本下载失败", cause);
+        }
+    }
+
+    private static String download(String url, File file) throws IOException {
+        String cached = readCached(file, true);
+        if (cached != null) return cached;
+        try {
+            String script = Ku9HttpClient.getOnlineScript(url, MAX_SCRIPT_BYTES, DOWNLOAD_TIMEOUT_MS);
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException(DOWNLOAD_TIMED_OUT);
+            if (script.trim().isEmpty()) throw new IOException("内容为空");
+            writeCache(file.getParentFile(), file, script);
+            RECENT_FAILURES.remove(file);
+            return script;
+        } catch (IOException error) {
+            String detail = error.getMessage();
+            String message = error instanceof InterruptedIOException ? DOWNLOAD_TIMED_OUT
+                    : detail == null || detail.isEmpty() ? "酷9脚本下载失败" : "酷9脚本下载失败：" + detail;
+            if (!Thread.currentThread().isInterrupted()) RECENT_FAILURES.put(file, new DownloadFailure(message));
+            throw new IOException(message, error);
+        }
+    }
+
+    private static final class DownloadFailure {
+        final String message;
+        final long retryAt = SystemClock.elapsedRealtime() + RETRY_DELAY_MS;
+
+        DownloadFailure(String message) { this.message = message; }
     }
 
     private static File internalDirectory(Activity activity) {

@@ -20,6 +20,9 @@ final class PlaybackReplayCache implements Closeable {
         public void write(RandomAccessFile file, byte[] bytes, int count) throws IOException { file.write(bytes, 0, count); }
     };
     private static final Set<String> ACTIVE = new HashSet<String>();
+    static boolean active(File session) {
+        synchronized (ACTIVE) { return ACTIVE.contains(session.getAbsolutePath()); }
+    }
     private final File directory;
     private final Disk disk;
     // At most 4 MiB queued, plus a single 64 KiB write in progress.
@@ -68,8 +71,7 @@ final class PlaybackReplayCache implements Closeable {
             // Clean abandoned process sessions without touching another active proxy.
             File[] stale = parent.listFiles();
             if (stale != null) for (File file : stale) {
-                boolean active; synchronized (ACTIVE) { active = ACTIVE.contains(file.getAbsolutePath()); }
-                if (!active) remove(file);
+                if (!active(file)) remove(file);
             }
             if (disk.free(parent) < RESERVE) { stop("storage below 400 MiB"); return; }
             if (!directory.mkdir()) { stop("cache directory unavailable"); return; }

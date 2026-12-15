@@ -1368,6 +1368,7 @@ public final class WebSourceView extends FrameLayout {
     }
 
     private boolean minimalBrowserMode;
+    private boolean ignoredCertificateErrors = true;
     private boolean interactivePageFallback;
     private Runnable interactiveFallbackTask;
 
@@ -1602,8 +1603,10 @@ public final class WebSourceView extends FrameLayout {
             String requestedUserAgentMode, String requestedBrowserVersionMode,
             float requestedPageScale, boolean requestedAdBlock, boolean requestedWebRtc,
             boolean requestedUserScriptEnabled, String requestedUserScripts) {
+        boolean ignore = TlsCompat.ignoresCertificateErrors();
         if (legacy != null) {
             android.os.Bundle data = new android.os.Bundle();
+            data.putBoolean("ignoreCertificateErrors", ignore);
             data.putBoolean("backgroundPlayback",backgroundPlaybackEnabled);
             data.putBoolean("minimalMode", minimalBrowserMode);
             data.putBoolean("autoPlay", autoPlayEnabled);
@@ -1616,6 +1619,8 @@ public final class WebSourceView extends FrameLayout {
             data.putBoolean("rtc", requestedWebRtc); data.putBoolean("scripts", requestedUserScriptEnabled);
             data.putString("userScripts", requestedUserScripts); legacy.configure(data); return;
         }
+        if (ignoredCertificateErrors && !ignore && webView != null) webView.clearSslPreferences();
+        ignoredCertificateErrors = ignore;
         String nextMode = "4k".equals(requestedViewportMode)
                 || "2k".equals(requestedViewportMode)
                 || "1080p".equals(requestedViewportMode)
@@ -2472,15 +2477,32 @@ public final class WebSourceView extends FrameLayout {
         clearBrowserCache(error->{if(error!=null)AppLog.w(TAG,"Browser cache clear failed: "+error);});
     }
 
+    boolean warmUpLegacyBrowser() {
+        if (legacy == null || legacy.active || legacy.isBrowserProcess(legacy.retiredPid)) return false;
+        Context context = getContext();
+        try {
+            return context.startService(new android.content.Intent(context, LegacyWebCacheService.class)
+                    .setAction(LegacyWebCacheService.WARM_UP)) != null;
+        } catch (RuntimeException error) {
+            AppLog.d(TAG, "Isolated browser warm-up unavailable");
+            return false;
+        }
+    }
+
     void clearBrowserCache(MediaControlResult done) {
+        clearBrowserCache(false, done);
+    }
+
+    void clearBrowserCache(boolean resourcesOnly, MediaControlResult done) {
         if (legacy != null) {
             browserCacheMeasuredAt=0L;
-            if (legacy.active) legacy.clearCache(done);
+            if (legacy.active) legacy.clearCache(resourcesOnly, done);
             else {
                 android.os.ResultReceiver receiver=new android.os.ResultReceiver(new android.os.Handler(android.os.Looper.getMainLooper())){
                     protected void onReceiveResult(int code,android.os.Bundle data){done.complete(data==null?"缓存服务返回异常":data.getString("error"));}
                 };
-                try { getContext().startService(new android.content.Intent(getContext(),LegacyWebCacheService.class).putExtra("result",receiver)); }
+                try { getContext().startService(new android.content.Intent(getContext(),LegacyWebCacheService.class)
+                        .putExtra("resourcesOnly", resourcesOnly).putExtra("result",receiver)); }
                 catch(RuntimeException e){done.complete(e.getMessage()==null?"无法启动缓存服务":e.getMessage());}
             }
             return;
@@ -2492,8 +2514,10 @@ public final class WebSourceView extends FrameLayout {
         try {
         if (webView != null) {
             webView.clearCache(true);
-            webView.clearHistory();
-            webView.clearFormData();
+            if (!resourcesOnly) {
+                webView.clearHistory();
+                webView.clearFormData();
+            }
         } else {
             // clearCache() is process-wide but requires an instance. Creating one
             // here is acceptable because this path only runs after an explicit
@@ -2502,7 +2526,7 @@ public final class WebSourceView extends FrameLayout {
             try {
                 cleaner = WebViewAvailability.create(() -> new WebView(getContext()));
                 cleaner.clearCache(true);
-                cleaner.clearFormData();
+                if (!resourcesOnly) cleaner.clearFormData();
             } catch (RuntimeException error) {
                 AppLog.w(TAG, "Unable to initialize WebView cache cleaner", error);
                 done.complete(error.getMessage()==null?"无法启动网页清理组件":error.getMessage());return;
@@ -2510,7 +2534,10 @@ public final class WebSourceView extends FrameLayout {
                 if (cleaner != null) cleaner.destroy();
             }
         }
-        android.webkit.WebStorage.getInstance().deleteAllData();
+        if (!resourcesOnly) {
+            android.webkit.WebStorage.getInstance().deleteAllData();
+            SharedWebProfile.invalidateWebViewStorage(getContext());
+        }
         browserCacheMeasuredAt=0L;done.complete(null);
         }catch(RuntimeException error){done.complete(error.getMessage()==null?"网页缓存清理失败":error.getMessage());}
     }
@@ -3483,9 +3510,16 @@ public final class WebSourceView extends FrameLayout {
 
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+            if (this != sourceClient || view != webView || !pageActive || requestId < 0) {
+                handler.cancel();
+                return;
+            }
+            if (TlsCompat.ignoresCertificateErrors()) {
+                handler.proceed();
+                return;
+            }
             String failingUrl = error == null ? null : error.getUrl();
-            if (this == sourceClient && view == webView && pageActive && requestId >= 0
-                    && retryHttpsWithLegacyClient(view, failingUrl)) {
+            if (retryHttpsWithLegacyClient(view, failingUrl)) {
                 handler.cancel();
                 return;
             }

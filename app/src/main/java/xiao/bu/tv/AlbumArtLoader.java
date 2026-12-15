@@ -58,6 +58,12 @@ final class AlbumArtLoader {
     }
     private volatile int generation;
 
+    static synchronized void clearCache(Context app) throws IOException {
+        trimMemory();
+        if (coverCache != null || new java.io.File(app.getCacheDir(), "album-art-v1").isDirectory())
+            cache(app).clear();
+    }
+
     static void trimMemory() {
         synchronized (decoded) {
             memoryGeneration++;

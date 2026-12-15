@@ -6,6 +6,7 @@ p.add_argument('--host-apk',required=True);p.add_argument('--test-apk',required=
 p.add_argument('--real',action='store_true',help='Use official Bilibili APIs (JAR still comes from local HTTPS fixture)')
 p.add_argument('--system',action='store_true',help='Exercise the API-14 platform player adapter')
 p.add_argument('--dash',action='store_true',help='Exercise separate DASH video/audio merge on API 16+')
+p.add_argument('--uhd',action='store_true',help='Compare 4K60 render counters with danmaku on and off against the local UHD fixture')
 p.add_argument('--premium-dash',action='store_true',help='Exercise 8K, Dolby and Hi-Res selection against a premium DASH fixture')
 p.add_argument('--dash-resume',action='store_true',help='Check that DASH recovers across byte ranges and audio representations')
 p.add_argument('--seek',action='store_true',help='Check that playback advances after dragging and rewinding')
@@ -46,6 +47,8 @@ if a.cache and a.real:p.error('--cache requires local fixtures')
 if a.dolby_direct and (a.real or not a.dash):p.error('--dolby-direct requires the local premium fixture and --dash')
 if a.video and (not a.real or a.account_audit or not re.fullmatch(r'BV[A-Za-z0-9]{10}',a.video)):
     p.error('--video requires --real and a BV identifier')
+if a.uhd and (not a.dash or a.real or a.system):
+    p.error('--uhd requires the local fixture and --dash')
 def run(*args,**kw):return subprocess.run(adb+list(args),check=True,**kw)
 if not a.skip_install:
     for apk in ([a.host_apk] if a.embedded_runner else [a.test_apk] if a.skip_host_install else [a.host_apk,a.test_apk]):run('install','-r',apk)
@@ -69,6 +72,7 @@ if a.cert:
 if a.real:command+=' -e real true'
 if a.system:command+=' -e system true'
 if a.dash:command+=' -e dash true'
+if a.uhd:command+=' -e uhd true'
 if a.premium_dash:command+=' -e premiumDash true'
 if a.dash_resume:command+=' -e dashResume true'
 if a.seek:command+=' -e seek true'
@@ -132,7 +136,7 @@ if a.account_audit and not a.account_probe:subprocess.run(adb+['pull','/sdcard/A
 images=(['bl-account-player.png','bl-account-settings.png'] if a.account_audit else ['bl-interactions.png'] if a.interactions else ['bl-http-error.png','bl-media-error.png'] if a.errors else ['bl-home.png','bl-search.png','bl-history.png','bl-login.png','bl-settings.png','bl-live.png']+([] if a.real or a.smoke else ['bl-episodes.png','bl-danmaku-settings.png','bl-controls.png'])) if 'PASS:' in text or a.account_audit else ['bl-error.png']
 if 'browseUi=' in text:images+=['bl-search-keyboard.png','bl-browse-settings.png','bl-theme-pink.png','bl-theme-classic.png','bl-mine.png']
 if a.video:images=['bl-focused-player.png'] if 'PASS:' in text else ['bl-error.png']
-if (a.seek and not a.video or a.vod or a.order or a.hires or a.cache or a.playback_integration or a.dolby_direct or a.account_content or a.guest_search) and 'PASS:' in text:images=[]
+if (a.seek and not a.video or a.vod or a.order or a.hires or a.cache or a.playback_integration or a.dolby_direct or a.account_content or a.guest_search or a.uhd) and 'PASS:' in text:images=[]
 if 'playerUi=' in text:images+=['bl-player-overlay.png','bl-player-related.png']
 if a.account_probe:images=[]
 for name in images:subprocess.run(adb+['pull','/sdcard/Android/data/'+a.package+'/files/'+name,str(out/name)])

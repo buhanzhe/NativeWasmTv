@@ -38,6 +38,7 @@ public interface ChannelPlugin {
     interface VodHost extends NativeHost {
         void playVod(String url, JSONObject headers);
         default boolean reportsVodPlaybackFailures() { return false; }
+        default boolean prepareVod() { return false; }
         default boolean stopVod() { return false; }
         default void playVod(String url, JSONObject headers, String title) { playVod(url, headers); }
         default void playVod(String url, JSONObject headers, String title, boolean showControlsOnStart) {

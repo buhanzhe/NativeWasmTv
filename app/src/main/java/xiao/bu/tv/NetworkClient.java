@@ -27,6 +27,7 @@ final class NetworkClient {
     private static OkHttpClient client;
     private static OkUrlFactory factory;
     private static OkUrlFactory http1Factory;
+    private static boolean factoryIgnoresCertificateErrors;
     private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>
             http1Positions = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -36,6 +37,8 @@ final class NetworkClient {
     static synchronized void initialize(Context value) {
         if (context == null && value != null) {
             context = value.getApplicationContext();
+            TlsCompat.setIgnoreCertificateErrors(context.getSharedPreferences(
+                    MainActivity.PREFERENCES, Context.MODE_PRIVATE).getBoolean(TlsCompat.PREFERENCE, true));
         }
     }
 
@@ -182,25 +185,30 @@ final class NetworkClient {
     }
 
     private static synchronized OkUrlFactory factory() {
-        if (factory == null) {
+        if (factory == null || factoryIgnoresCertificateErrors != TlsCompat.ignoresCertificateErrors()) {
             http1Factory = null;
-            Dns dns = DNS_SYSTEM.equals(getDnsMode())
-                    ? LegacySystemDns.create() : new PublicDns(getDnsMode(),1200,LegacySystemDns.create());
+            Dns dns;
+            if (client != null) {
+                client.connectionPool().evictAll();
+                dns = client.dns();
+            } else {
+                Dns resolver = DNS_SYSTEM.equals(getDnsMode()) ? LegacySystemDns.create()
+                        : new PublicDns(getDnsMode(), 1200, LegacySystemDns.create());
+                dns = new ProcessDns(resolver);
+            }
+            TlsCompat.Transport tls = TlsCompat.install();
             OkHttpClient.Builder builder = new OkHttpClient.Builder()
-                    .dns(new ProcessDns(dns))
+                    .dns(dns)
                     .connectTimeout(10, TimeUnit.SECONDS)
                     .readTimeout(20, TimeUnit.SECONDS)
                     .writeTimeout(20, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true)
                     .connectionPool(new ConnectionPool(8, 5, TimeUnit.MINUTES));
-            if (TlsCompat.socketFactory() != null && TlsCompat.trustManager() != null) {
-                builder.sslSocketFactory(TlsCompat.socketFactory(), TlsCompat.trustManager());
-            }
-            if (TlsCompat.hostnameVerifier() != null) {
-                builder.hostnameVerifier(TlsCompat.hostnameVerifier());
-            }
+            if (tls.sockets != null) builder.sslSocketFactory(tls.sockets, tls.trust);
+            builder.hostnameVerifier(tls.hostname);
             client = builder.build();
             factory = new OkUrlFactory(client);
+            factoryIgnoresCertificateErrors = tls.ignoresCertificateErrors;
         }
         return factory;
     }

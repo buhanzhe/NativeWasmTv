@@ -18,11 +18,13 @@ def method(signature):
     return source[start:end]
 
 methods = '\n'.join(method(s) for s in [
+    '    void onInteraction()', '    private void setIdleDismiss(',
     '    void dismiss()', '    boolean visible()', '    View contentView()', '    boolean confirmExitFromBack()',
     '    boolean dispatchKeyEvent(', '    void show(View anchor,',
     '    private static Activity findActivity(', '    private static boolean canShow('])
 methods = methods.replace('android.util.Log', 'Log').replace('xiao.bu.tv.AppLog', 'Log').replace('android.os.Build', 'Build')
 methods = methods.replace('xiao.bu.tv.skin.SharedTvUi', 'SharedTvUi')
+methods += '\n' + next(line for line in source.splitlines() if 'long IDLE_DISMISS_MS =' in line)
 java = r'''
 public class Check {
  static class Context {}
@@ -30,6 +32,12 @@ public class Check {
  static class Activity extends ContextWrapper {boolean finishing,destroyed;Window window=new Window();Activity(){super(new Context());}boolean isFinishing(){return finishing;}boolean isDestroyed(){return destroyed;}Window getWindow(){return window;}}
  static class Window {View decor=new View(new Context());View getDecorView(){return decor;}}
  static class Build {static class VERSION {static int SDK_INT=25;}}
+ static class Handler {
+  long now,due;Runnable pending;
+  void removeCallbacks(Runnable task){if(pending==task)pending=null;}
+  void postDelayed(Runnable task,long delay){pending=task;due=now+delay;}
+  void advance(long delta){now+=delta;if(pending!=null&&now>=due){Runnable task=pending;pending=null;task.run();}}
+ }
  static class Log {static void w(String a,String b,Throwable t){}}
  static class Bundle {}
  static class View {Context context;Object token=new Object();boolean focused;View(Context c){context=c;}Context getContext(){return context;}Object getWindowToken(){return token;}int getHeight(){return 720;}int getWidth(){return 1280;}int getSystemUiVisibility(){return 0;}void setSystemUiVisibility(int n){}void requestFocus(){focused=true;}boolean dispatchKeyEvent(KeyEvent e){return true;}}
@@ -55,8 +63,9 @@ public class Check {
  static class TvUiPlugin {static TvUiStyle style=new TvUiStyle();static int rejected;static TvUiStyle current(){return style;}static void rejectRenderer(Context c,Throwable t){rejected++;}}
  static class TvUiChrome {static float scale(View v){return 1;}}
  static void inheritWindow(Activity a,View v){}
- static class LegacyMenuOverlay {void dismiss(){}boolean visible(){return false;}View contentView(){return null;}boolean show(View a,View b,int w,int h,int x,int y,boolean menu){return false;}}
+ static class LegacyMenuOverlay {boolean enabled;View content;void dismiss(){content=null;}boolean visible(){return content!=null;}View contentView(){return content;}boolean show(View a,View b,int w,int h,int x,int y,boolean menu){if(!enabled)return false;content=b;return true;}}
  private final LegacyMenuOverlay legacy=new LegacyMenuOverlay();
+ private final Handler ui=new Handler();private final Runnable dismissIdleMenu=this::dismiss;private boolean dismissWhenIdle;
  private PopupWindow popup;private TvUi.Events exitEvents;
  METHODS
  static void ok(boolean value,String message){if(!value)throw new AssertionError(message);}
@@ -76,9 +85,23 @@ public class Check {
   menu.show(new View(new ContextWrapper(a)),"exit",new Bundle(),events);ok(menu.visible()&&!menu.popup.focusable,"Wrapped host recovers and exit stays non-focusable");
   menu.dispatchKeyEvent(new KeyEvent(0,4,0));menu.dispatchKeyEvent(new KeyEvent(0,4,1));menu.dispatchKeyEvent(new KeyEvent(1,4,0));ok(exits[0]==1,"Back confirms once; repeat/up ignored");
   menu.dismiss();ok(!menu.visible()&&!menu.confirmExitFromBack(),"Dismiss clears stale callback");
-  menu.show(anchor,"menu",new Bundle(),events);ok(menu.visible()&&menu.popup.focusable,"Normal menu still opens");menu.dismiss();
+  menu.show(anchor,"menu",new Bundle(),events);ok(menu.visible()&&menu.popup.focusable,"Normal menu still opens");
+  menu.ui.advance(2999);ok(menu.visible(),"Menu closed before 3 seconds");
+  menu.ui.advance(1);ok(!menu.visible(),"Idle menu stayed open at 3 seconds");
+  menu.show(anchor,"menu",new Bundle(),events);
+  menu.ui.advance(2500);menu.onInteraction();
+  menu.ui.advance(2999);ok(menu.visible(),"Interaction didn't restart the idle timer");
+  menu.ui.advance(1);ok(!menu.visible(),"Menu stayed open after a fresh 3 seconds");
+  menu.show(anchor,"menu",new Bundle(),events);PopupWindow old=menu.popup;
+  menu.ui.advance(2500);menu.show(anchor,"menu",new Bundle(),events);old.onDismiss.run();
+  menu.ui.advance(500);ok(menu.visible(),"Previous popup affected the replacement");
+  menu.popup.dismiss();ok(!menu.visible()&&menu.ui.pending==null,"Outside dismissal retained the timer");
+  menu.legacy.enabled=true;menu.show(anchor,"menu",new Bundle(),events);menu.ui.advance(3000);
+  ok(!menu.visible(),"Legacy in-window menu stayed open after 3 seconds");menu.legacy.enabled=false;
+  menu.show(anchor,"guide",new Bundle(),events);menu.ui.advance(3100);ok(menu.visible(),"Full-screen guide timed out");menu.dismiss();
   Build.VERSION.SDK_INT=14;menu.show(anchor,"exit",new Bundle(),events);ok(menu.visible(),"Pre-17 host supported");
-  System.out.println("PASS popup lifecycle: missing token, closing/destroyed/wrapped host, detach race, BadToken cleanup, recovery, Back confirmation and API14");
+  menu.ui.advance(3100);ok(menu.visible(),"Exit confirmation timed out");
+  System.out.println("PASS popup lifecycle, exact 3-second idle dismissal, input reset, replacement cleanup and legacy overlay");
  }
 }
 '''.replace('METHODS', methods)

@@ -46,6 +46,9 @@ public final class LiteEngine implements Closeable {
     static LiteEngine forPreparse(Context c,Listener l,Dns dns,int n) { throw unavailable(); }
     static LiteEngine forHealthProbe(Context c,Listener l,Dns dns) { throw unavailable(); }
     public void setAuditMemoryMiB(int value) { throw unavailable(); }
+    void setAuditBootstrap(String code) { throw unavailable(); }
+    public String host(String json) { throw unavailable(); }
+    public void editTextInput(long owner,int id,int epoch,String value,int start,int end,boolean composing) { throw unavailable(); }
     public void setHeadless(boolean value) { throw unavailable(); }
     public void setRendering(boolean value) { throw unavailable(); }
     public void loadImages(boolean value) { throw unavailable(); }
@@ -67,6 +70,9 @@ public final class LiteEngine implements Closeable {
     public void playbackTime(double time,int width,int height) { throw unavailable(); }
     public void temporaryPlayback(double time,double duration,boolean ended,boolean error) { throw unavailable(); }
     public JSONObject startupTimings() { return new JSONObject(); }
+    public JSONObject uiQueueStatistics() { return new JSONObject(); }
+    public long documentReadyAt() { return 0; }
+    public int frames() { return 0; }
     public JSONObject runtimeBusySnapshot() { return new JSONObject(); }
     public LiteStartupState startupState() { return new LiteStartupState(0,0,0,0,false,false,false); }
     public long upstreamDownloadedBytes() { return 0; }

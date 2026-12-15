@@ -6,9 +6,13 @@ import okhttp3.HttpUrl;
 
 /** Normalize progressive segments or independently muxed DASH video/audio for the player. */
 final class BlStreams {
-    static final int QUALITY_1080P=80,QUALITY_HDR=125,QUALITY_8K=127;
+    static final int QUALITY_1080P=80,QUALITY_4K=120,QUALITY_HDR=125,QUALITY_8K=127;
     static final int AUDIO_192K=30280,AUDIO_ATMOS=30250,AUDIO_HI_RES=30251,AUDIO_DOLBY=30255;
     enum Track{VIDEO,AUDIO,UNKNOWN,EAC3_PASSTHROUGH}
+
+    static boolean isUhd(int width,int height){
+        return Math.max(width,height)>=3840&&Math.min(width,height)>0;
+    }
 
     static final class AudioTrack{
         final JSONObject data;
@@ -69,6 +73,21 @@ final class BlStreams {
             JSONObject track=videos.optJSONObject(i);
             if(!url(track).isEmpty()&&track.optInt("id")>0)result.add(track.optInt("id"));
         }
+        return new ArrayList<>(result);
+    }
+
+    // The system player needs one muxed URL. DASH-only grades and the source
+    // dimensions do not establish that an equivalent MP4 is available.
+    static List<Integer> progressiveQualities(JSONObject data){
+        SortedSet<Integer> result=new TreeSet<>(Collections.reverseOrder());
+        JSONArray accepted=BlApi.array(data,"accept_quality");
+        for(int i=0;i<accepted.length();i++){
+            int q=accepted.optInt(i);
+            if(q>0&&q<QUALITY_HDR)result.add(q);
+        }
+        int current=data==null?0:data.optInt("quality");
+        if(!result.isEmpty()&&current>0&&current<QUALITY_HDR&&BlApi.array(data,"durl").length()>0)
+            result.add(current);
         return new ArrayList<>(result);
     }
 
@@ -167,12 +186,24 @@ final class BlStreams {
                 .put("url",url(video)).put("bl_audio",url(audio.data))
                 .put("length",(long)(dash.optDouble("duration",data.optDouble("timelength",0)/1000)*1000))
                 .put("bl_quality",video.optInt("id")).put("bl_codec",video.optString("codecs"))
+                .put("bl_source_fps",frameRate(video.optString("frameRate",video.optString("frame_rate"))))
                 .put("bl_codecid",video.optInt("codecid")).put("bl_audio_id",audio.id)
                 .put("bl_audio_codec",audio.data.optString("codecs"))
                 .put("bl_video_bitrate",video.optLong("bandwidth",-1)).put("bl_audio_bitrate",audio.data.optLong("bandwidth",-1))
                 .put("bl_audio_label",audio.label()).put("bl_premium_audio",!audio.aac());
         item.put("backup_url",backups(video)).put("bl_audio_backups",backups(audio.data));
         return new JSONArray().put(item);
+    }
+
+    private static float frameRate(String value) {
+        try {
+            int slash = value.indexOf('/');
+            float fps = slash < 0 ? Float.parseFloat(value)
+                    : Float.parseFloat(value.substring(0, slash)) / Float.parseFloat(value.substring(slash + 1));
+            return fps > 0f && fps <= 240f ? fps : 0f;
+        } catch (NumberFormatException invalid) {
+            return 0f;
+        }
     }
 
     static boolean eac3Codec(String value){

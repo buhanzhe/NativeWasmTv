@@ -1,6 +1,10 @@
 package xiao.bu.tv;
 
+import android.os.SystemClock;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 
 /** Optional nTv properties, independent of the bundled upstream Java API. */
@@ -14,6 +18,16 @@ final class IjkStreamMetrics {
     private static final Method GET_LONG = findGetter("_getPropertyLong", int.class, long.class);
     private static final Method SET_LONG = findGetter("_setPropertyLong", int.class, long.class);
     private static final Method GET_CODEC = findGetter("_getVideoCodecInfo");
+    private static final String UNKNOWN_DECODER = "未知";
+    private static final Executor CODEC_READER = Executors.newSingleThreadExecutor(task -> {
+        Thread worker = new Thread(task, "ijk-decoder-info");
+        worker.setDaemon(true);
+        return worker;
+    });
+    private static WeakReference<IjkMediaPlayer> codecPlayer = new WeakReference<>(null);
+    private static String decoderName = UNKNOWN_DECODER;
+    private static long nextCodecReadAt;
+    private static boolean readingCodec;
     private static final int SOURCE_FPS = 11001;
     private static final int OUTPUT_FRAMES = 22001;
     private static final int RECEIVER_DELAY = 22002;
@@ -66,8 +80,35 @@ final class IjkStreamMetrics {
         return longProperty(player, VIDEO_DESCRIPTION, -1L) >= 0L;
     }
 
-    static String videoDecoderName(IjkMediaPlayer player) {
-        if (player != null && GET_CODEC != null) try {
+    static synchronized String videoDecoderName(IjkMediaPlayer player) {
+        if (player == null || GET_CODEC == null) return UNKNOWN_DECODER;
+        if (codecPlayer.get() != player) {
+            codecPlayer = new WeakReference<>(player);
+            decoderName = UNKNOWN_DECODER;
+            nextCodecReadAt = 0;
+        }
+        // The native getter takes the player mutex and can wait behind decoder
+        // setup or release. Keep one read in flight even when switching players.
+        if (!readingCodec && SystemClock.elapsedRealtime() >= nextCodecReadAt) {
+            readingCodec = true;
+            CODEC_READER.execute(() -> updateDecoderName(player));
+        }
+        return decoderName;
+    }
+
+    private static void updateDecoderName(IjkMediaPlayer player) {
+        String name = readDecoderName(player);
+        synchronized (IjkStreamMetrics.class) {
+            if (codecPlayer.get() == player) {
+                decoderName = name;
+                nextCodecReadAt = SystemClock.elapsedRealtime() + (UNKNOWN_DECODER.equals(name) ? 1000L : 5000L);
+            }
+            readingCodec = false;
+        }
+    }
+
+    private static String readDecoderName(IjkMediaPlayer player) {
+        try {
             String value = (String) GET_CODEC.invoke(player);
             if (value != null && value.trim().length() > 0) {
                 int comma = value.indexOf(',');
@@ -75,7 +116,7 @@ final class IjkStreamMetrics {
                 if (name.length() > 0) return name;
             }
         } catch (Exception ignored) {}
-        return "未知";
+        return UNKNOWN_DECODER;
     }
 
     static String deinterlaceStatus(IjkMediaPlayer player, VideoStreamDescription source) {

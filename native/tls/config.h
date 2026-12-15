@@ -1,4 +1,4 @@
-/* HTTPS client for Android 4.0: TLS 1.2, forward-secret ECDHE only. */
+/* HTTPS client for Android 4.0: TLS 1.2 with ECDHE and RSA key exchange. */
 #ifndef NTV_TLS_CONFIG_H
 #define NTV_TLS_CONFIG_H
 #define MBEDTLS_AES_C
@@ -35,6 +35,7 @@
 #define MBEDTLS_SHA512_C
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
+#define MBEDTLS_KEY_EXCHANGE_RSA_ENABLED
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_TLS_C

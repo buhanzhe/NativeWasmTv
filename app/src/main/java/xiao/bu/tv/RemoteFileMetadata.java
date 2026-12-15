@@ -271,7 +271,7 @@ final class RemoteFileMetadata {
         }
     }
 
-    private static String md5(File file) throws IOException {
+    static String md5(File file) throws IOException {
         FileInputStream input = new FileInputStream(file);
         try {
             MessageDigest digest = MessageDigest.getInstance("MD5");

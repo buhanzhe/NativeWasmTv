@@ -25,6 +25,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         List<BlItem> playbackQueue=Collections.emptyList();
         int playbackIndex=-1;
         long favoriteTotal=-1;
+        String emptyNotice="";
         boolean refreshPgc;
         Route(String kind,String title,String arg){this.kind=kind;this.title=title;this.arg=arg;}
         int cardLimit(){return kind.equals("favoriteItems")?Integer.MAX_VALUE:144;}
@@ -44,6 +45,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     }
     private static final class Panel{String title;List<Option> rows;Panel parent;int selection;Panel(String title,List<Option> rows,Panel parent){this.title=title;this.rows=rows;this.parent=parent;}}
     private static final class Playback{
+        final long fetchedAt=SystemClock.elapsedRealtime();
         final JSONObject data;
         final JSONArray streams;
         final BlApi.PlaybackAccess access;
@@ -102,6 +104,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     public View create(Context context,ClassLoader resources,JSONObject config,Host host)throws Exception{
         if(!(host instanceof ChannelPlugin.NativeHost))throw new java.io.IOException("BL 需要更新支持原生插件的宿主 APK");
         Object client=((ChannelPlugin.NativeHost)host).httpClient();if(!(client instanceof OkHttpClient))throw new java.io.IOException("宿主共享 OkHttp 不可用");
+        DashCodecWarmup.start();
         // A fixed, separate namespace lets device instrumentation leave real accounts/history intact.
         String preferences=config.optBoolean("testPreferences",false)?"ntv-bl-instrumentation":"ntv-bl";
         this.context=context;this.host=host;ui=new BlUi(context);api=new BlApi((OkHttpClient)client,context.getSharedPreferences(preferences,Context.MODE_PRIVATE),config);images=new BlImages(api,resources);proxy=new BlMediaProxy(api);
@@ -144,8 +147,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     private void applyTheme(){
         ui.theme=preferredTheme().resolve(context.getResources().getConfiguration());
         boolean classic=ui.theme==BlTheme.CLASSIC;
-        if(classic)root.setBackgroundDrawable(ui.backdrop(ui.theme,0));
-        else root.setBackgroundColor(ui.theme.background);
+        updateBackdrop();
         sidebar.setBackgroundColor(classic?0xd92d1428:ui.theme.dark?0xf021242c:ui.theme.surface);
         sidebarAccount.setBackgroundDrawable(ui.focus(ui.buttonColor()));
         background.setAlpha(classic?0f:ui.theme.dark?.20f:.035f);
@@ -155,6 +157,16 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             if(icon!=null)icon.setColorFilter(ui.theme.text,PorterDuff.Mode.SRC_IN);
         }
     }
+    // The player covers the window. Do not composite the library artwork and
+    // theme underneath every animation frame on older hardware renderers.
+    private void updateBackdrop(){
+        boolean playing=route.kind.equals("player");
+        background.setVisibility(playing?View.INVISIBLE:View.VISIBLE);
+        if(playing)root.setBackgroundDrawable(null);
+        else if(ui.theme==BlTheme.CLASSIC)root.setBackgroundDrawable(ui.backdrop(ui.theme,0));
+        else root.setBackgroundColor(ui.theme.background);
+    }
+
     private void tab(final String key,String title,String icon){
         Button b=ui.button(title);b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,ui.px(16));b.setPadding(ui.px(2),ui.px(4),ui.px(2),ui.px(4));b.setContentDescription(title);
         b.setCompoundDrawables(null,images.iconDrawable(context.getResources(),icon,ui.px(32)),null,null);
@@ -210,6 +222,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         generation++;loading=false;statusError=false;content.removeAllViews();grid=null;adapter=null;contentEntry=null;pageAction=null;searchView=null;emptyContent=null;favoriteProgress=null;status=null;headerActions=null;sectionButtons.clear();items.clear();
         for(Map.Entry<String,Button> t:tabs.entrySet())t.getValue().setSelected(t.getKey().equals(selectedTab));
         boolean standalone=route.kind.equals("player")||route.kind.equals("settings");
+        if((background.getVisibility()==View.INVISIBLE)!=route.kind.equals("player"))updateBackdrop();
         sidebar.setVisibility(standalone?View.GONE:View.VISIBLE);
         if(!standalone)images.load(sidebarAccount,savedProfile().optString("face"),false);
         FrameLayout.LayoutParams cp=(FrameLayout.LayoutParams)content.getLayoutParams();
@@ -242,6 +255,12 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);
             header.addView(title,new LinearLayout.LayoutParams(0,ui.px(48),1));
         }
+        if(route.kind.equals("uploads")){
+            Button folders=ui.button("公开收藏夹");
+            folders.setOnClickListener(v->navigate(new Route("upFavorites",route.title+" 的收藏夹",route.arg),true));
+            header.addView(folders);
+            contentEntry=folders;
+        }
         appendStatus(header);
         if(route.kind.equals("favoriteItems")){
             favoriteProgress=ui.text("",17,ui.theme.muted);
@@ -255,6 +274,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         if(route.kind.equals("detail")){renderDetail(page);return;}
         if(route.kind.equals("seasonDetail")){renderSeason(page);return;}
         if(route.kind.equals("login")){renderLogin(page);return;}
+        if(route.kind.equals("following")&&!api.signedIn()){loginGate(page,"登录后查看关注的 UP 主");return;}
         if(route.kind.equals("dynamic")&&!api.signedIn()){loginGate(page,"登录后查看关注的 UP 主动态");return;}
         if(route.kind.equals("movies"))renderFilmTypes(page);
         if(route.kind.equals("results"))renderSearchTypes(page);
@@ -285,7 +305,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         saveRoute();
         if(searchView!=null)trendingSearches=null;
         if(route.kind.equals("history"))historyCounts.clear();
-        if(route.kind.equals("favorites"))favoriteCovers.clear();
+        if(showingFolders())favoriteCovers.clear();
         if(route.kind.equals("movies")||route.kind.equals("seasonDetail"))route.refreshPgc=true;
         resetPage(route);
         render();
@@ -319,7 +339,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         contentEntry=sectionButtons.get(route.kind);
         return row;
     }
-    private void resetPage(Route target){target.cached=new JSONArray();target.page=1;target.more=true;target.offset="";}
+    private void resetPage(Route target){target.emptyNotice="";target.cached=new JSONArray();target.page=1;target.more=true;target.offset="";}
     private void resetFilmCache(){
         pgc.clear();
         for(Route section:filmSections.values())resetPage(section);
@@ -394,8 +414,9 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             return card;
         }
     }
+    private boolean showingFolders(){return route.kind.equals("favorites")||route.kind.equals("upFavorites");}
     private boolean showingCardDetails(){
-        return !closed&&active&&grid!=null&&(route.kind.equals("history")||route.kind.equals("favorites"));
+        return !closed&&active&&grid!=null&&(route.kind.equals("history")||showingFolders());
     }
     private void queueCardDetails(){
         if(!showingCardDetails()||cardDetailsLoading)return;
@@ -434,7 +455,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             if(forHistory)historyCounts.put(id,views);
             else if(!picture.isEmpty()||!favoriteCovers.containsKey(id))favoriteCovers.put(id,picture);
             if(!showingCardDetails())return;
-            if(route.kind.equals(forHistory?"history":"favorites"))for(int row=0;row<grid.getChildCount();row++){
+            if(forHistory?route.kind.equals("history"):showingFolders())for(int row=0;row<grid.getChildCount();row++){
                 View view=grid.getChildAt(row);
                 if(!(view instanceof BlCard))continue;
                 BlCard card=(BlCard)view;
@@ -446,7 +467,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     }
     private String expected(){
         switch(route.kind){
-            case "favorites":return "folder";
+            case "upFavorites":case "favorites":return "folder";
             case "following":return "user";
             case "season":case "movies":case "animeFollows":case "dramaFollows":return "season";
             case "results":return route.data.optString("type","video");
@@ -461,7 +482,12 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         if(items.size()>=route.cardLimit())route.more=false;
         adapter.notifyDataSetChanged();if(!append&&!items.isEmpty()&&(root.findFocus()==null||root.findFocus()==grid))focusGrid();
         emptyContent.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
-        if(items.isEmpty())emptyContent.setText(route.kind.equals("history")&&!api.signedIn()?"暂无本地观看历史":"暂无内容");
+        if(items.isEmpty()){
+            if(!route.emptyNotice.isEmpty())emptyContent.setText(route.emptyNotice);
+            else if(route.kind.equals("following"))emptyContent.setText("暂无关注的 UP 主");
+            else if(route.kind.equals("history")&&!api.signedIn())emptyContent.setText("暂无本地观看历史");
+            else emptyContent.setText("暂无内容");
+        }
         statusError=false;
         headerActions.setVisibility(View.GONE);
         setStatus("");
@@ -485,6 +511,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             }
             if(k.equals("history"))return api.history(page);if(k.equals("later"))return api.later();
             if(k.equals("animeFollows")||k.equals("dramaFollows"))return api.followedSeasons(k.equals("animeFollows")?1:2,page);
+            if(k.equals("upFavorites"))return api.publicFolders(Long.parseLong(target.arg));
             if(k.equals("favorites"))return api.favoriteFolders();if(k.equals("favoriteItems"))return api.favorites(Long.parseLong(target.arg),page);
             if(k.equals("following"))return api.followed(page);if(k.equals("uploads"))return api.uploads(Long.parseLong(target.arg),page);
             if(k.equals("regionItems"))return target.arg.isEmpty()?api.popular(page):api.region(Integer.parseInt(target.arg),page);
@@ -499,10 +526,10 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             for(int i=0;i<data.length()&&target.cached.length()<target.cardLimit();i++)target.cached.put(data.get(i));
             target.page=page;
             if(server!=null){
-                target.more=server.more;target.offset=server.offset;
+                target.more=server.more;target.offset=server.offset;target.emptyNotice=server.emptyNotice;
                 if(server.total>=0)target.favoriteTotal=server.total;
             }
-            else target.more=data.length()>=(target.kind.equals("regionItems")?15:20)&&!target.kind.equals("favorites")&&!target.kind.equals("later")&&!(target.kind.equals("history")&&!api.signedIn());
+            else target.more=data.length()>=(target.kind.equals("regionItems")?15:20)&&!target.kind.equals("favorites")&&!target.kind.equals("upFavorites")&&!target.kind.equals("later")&&!(target.kind.equals("history")&&!api.signedIn());
             int previousCount=more?items.size():0;
             bind(data,more);
             if(!more&&target.kind.equals("home"))main.postDelayed(()->{
@@ -528,6 +555,12 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             Route folder=new Route("favoriteItems",item.title,item.id);
             folder.favoriteTotal=item.raw.optLong("media_count",-1);
             navigate(folder,true);
+        }
+        else if(item.kind.equals("user")&&route.kind.equals("following")){
+            List<Option> pages=new ArrayList<>();
+            pages.add(new Option("投稿视频",()->navigate(new Route("uploads",item.title,item.id),true)));
+            pages.add(new Option("公开收藏夹",()->navigate(new Route("upFavorites",item.title+" 的收藏夹",item.id),true)));
+            options(item.title,pages);
         }
         else if(item.kind.equals("user"))navigate(new Route("uploads",item.title,item.id),true);
         else if(item.kind.equals("season"))navigate(new Route("seasonDetail",item.title,item.id),true);
@@ -1031,7 +1064,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         HorizontalScrollView actions=new HorizontalScrollView(context);actions.setHorizontalScrollBarEnabled(false);LinearLayout row=ui.horizontal();actions.addView(row);final JSONArray parts=BlApi.array(data,"pages");
         Button play=ui.button("播放");row.addView(play);play.setOnClickListener(v->startVideo(data,api.lastWatchedPart(data),0));
         action(row,"选集 ("+parts.length()+")",new Runnable(){public void run(){episodeOptions(data,0);}});
-        action(row,"评论",new Runnable(){public void run(){comments(data.optLong("aid"),1);}});
+        action(row,"评论",new Runnable(){public void run(){comments(data.optLong("aid"));}});
         action(row,"收藏",new Runnable(){public void run(){favorite(data);}});
         action(row,"稍后再看",new Runnable(){public void run(){mutation("/x/v2/history/toview/add",BlApi.map("aid",""+data.optLong("aid")));}});
         action(row,"点赞",new Runnable(){public void run(){mutation("/x/web-interface/archive/like",BlApi.map("aid",""+data.optLong("aid"),"like","1"));}});
@@ -1083,7 +1116,13 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         if(next.playbackQueue.isEmpty()&&route.kind.equals("detail")&&!items.isEmpty())next.playbackQueue=new ArrayList<>(items);
         navigate(next,push);return true;
     }
+    // Only successful, non-preview selections in this player can be used again.
+    // No extra requests, no persistent signed URLs, and no sharing across videos.
+    private final Map<Integer,Playback> recentQualities=new LinkedHashMap<Integer,Playback>(4,.75f,true){
+        protected boolean removeEldestEntry(Map.Entry<Integer,Playback> e){return size()>4;}
+    };
     private void renderPlayer(){
+        recentQualities.clear();
         liveLegacy=false;progressiveFallback=false;refreshedVodStream=false;playData=null;selectedStream=null;
         playingCid=0;playingEpisode=0;savedProgressCid=0;savedProgress=-1;nextProgressSave=0;
         reportedProgress=Long.MIN_VALUE;nextHistoryReport=0;
@@ -1091,7 +1130,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         BlUi playerUi=new BlUi(context);
         if(ui.theme==BlTheme.CLASSIC)playerUi.theme=ui.theme;
         player=new BlPlayer(playerUi,proxy,api,images,route.title,live,BlApi.array(video,"pages").length(),api.prefs.getBoolean("hardware",true),api.prefs.getBoolean("systemPlayer",false),playbackHost!=null,new BlPlayer.Actions(){
-            public void settings(){playerSettings();}public void episodes(){episodeOptions(video,episode);}public void comments(){BlPlugin.this.comments(video.optLong("aid"),1);}public void subtitle(){subtitles();}
+            public void settings(){playerSettings();}public void episodes(){episodeOptions(video,episode);}public void comments(){BlPlugin.this.comments(video.optLong("aid"));}public void subtitle(){subtitles();}
             public void more(){playerMore();}public void diagnostics(){showDiagnostics();}public void related(){playerRelated();}public void up(){playerUp();}public void step(int delta){stepPart(delta,true);}public void order(){playOrder();}public void exit(){leavePlayer();}
             public void position(long at){
                 if(dmFeed!=null)dmFeed.update(at);
@@ -1115,6 +1154,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
                 long at=player.position();
                 main.post(()->{if(player!=null&&request==playbackGeneration)recoverPlayback(live,at,error,track,transport);});
             }
+            public void slowVideo(){recoverSlowVideo();}
         });
         player.title(route.title,playbackDetails(live));
         content.addView(player,new FrameLayout.LayoutParams(-1,-1));
@@ -1165,9 +1205,17 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
                 return;
             }
             if(playback.streams.length()==0)throw new java.io.IOException("接口未返回可播放媒体");
+            if(playingCid!=cid||playingEpisode!=episode)recentQualities.clear();
+            if(!live&&!playback.data.optBoolean("is_preview")&&playback.data.optInt("is_preview")==0){
+                boolean adaptive=playback.data.optJSONObject("dash")!=null;
+                int key=adaptive?-1:playback.data.optInt("quality");
+                if(adaptive||key>0)recentQualities.put(key,playback);
+            }
             playSelection(playback.streams,at,live);
             if(!live&&!progressiveFallback){
-                if(quality==BlStreams.QUALITY_8K&&currentQuality()!=quality)message("当前视频未提供可用 8K 流，已选择 "+qualityName(currentQuality()),false);
+                if(Build.VERSION.SDK_INT<16&&quality>=BlStreams.QUALITY_1080P&&playData.optInt("quality")>0&&currentQuality()<quality)
+                    message("兼容线路未提供 "+qualityName(quality)+"，正在播放 "+qualityName(currentQuality()),false);
+                else if(quality==BlStreams.QUALITY_8K&&currentQuality()!=quality)message("当前视频未提供可用 8K 流，已选择 "+qualityName(currentQuality()),false);
                 else if(!BlStreams.premiumAudioLabel(audio).isEmpty()&&selectedStream.optInt("bl_audio_id")!=audio)message("当前视频未提供所选音轨，已使用可用音轨",false);
             }
         },true,request);
@@ -1184,12 +1232,16 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     }
 
     private void playSelection(JSONArray streams,long at,boolean live){
+        playSelection(streams,at,live,false);
+    }
+    private void playSelection(JSONArray streams,long at,boolean live,boolean sameDashVideo){
         selectedStream=streams.optJSONObject(0);
         playingGeneration=playbackGeneration;
         playingCid=cid;
         playingEpisode=episode;
         player.title(route.title,playbackDetails(live));
-        player.play(streams,at);
+        if(sameDashVideo)player.switchDashQuality(streams,at);
+        else player.play(streams,at);
     }
 
     private void recoverPlayback(boolean live,long at,String error,BlStreams.Track track,boolean transport){
@@ -1198,6 +1250,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             return;
         }
         if(!live&&transport&&!refreshedVodStream){
+            recentQualities.clear();
             refreshedVodStream=true;
             api.diagnostics.record("刷新点播地址",new java.io.IOException(error),"保留播放进度和音轨设置");
             player.recovering("正在刷新播放地址…");
@@ -1232,11 +1285,49 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         message(error,true);
     }
 
+    private void recoverSlowVideo() {
+        if(player==null||playData==null||selectedStream==null||playingGeneration!=playbackGeneration)return;
+        try{
+            JSONArray compatible=rejectedDashTracks.size()<2
+                    ?BlStreams.compatibleDash(playData,selectedStream,BlStreams.Track.VIDEO,rejectedDashTracks)
+                    :new JSONArray();
+            JSONObject next=compatible.optJSONObject(0);
+            if(next==null)return;
+            String choice=qualityName(next.optInt("bl_quality"));
+            api.diagnostics.record("视频持续掉帧",new java.io.IOException("解码器连续丢帧"),"保留播放进度并切换到 "+choice);
+            message("视频持续掉帧，正在切换到 "+choice,false);
+            playbackGeneration++;
+            playSelection(compatible,player.position(),false);
+        }catch(JSONException error){api.diagnostics.record("流畅画质选择失败",error,"");}
+    }
+
     private int currentQuality(){
         int quality=playData==null?api.prefs.getInt("quality",64):playData.optInt("quality",64);
         return selectedStream==null?quality:selectedStream.optInt("bl_quality",quality);
     }
 
+    private void selectQuality(int quality){
+        if(player==null||playingCid!=cid||playingEpisode!=episode)return;
+        if(quality==currentQuality()&&playingGeneration==playbackGeneration&&player.running())return;
+        boolean dash=selectedStream!=null&&selectedStream.has("bl_audio")&&!progressiveFallback;
+        Playback cached=recentQualities.get(dash?-1:quality);
+        if(cached!=null&&SystemClock.elapsedRealtime()-cached.fetchedAt<120000L){
+            try{
+                JSONArray list=dash?BlStreams.select(cached.data,quality,api.prefs.getString("video_codec","AVC"),
+                        api.prefs.getInt("audio_track",DEFAULT_AUDIO_TRACK)):cached.streams;
+                JSONObject first=list.optJSONObject(0);
+                if(first!=null&&(!dash||first.optInt("bl_quality")==quality)){
+                    playbackGeneration++;
+                    rejectedDashTracks.clear();
+                    refreshedVodStream=false;
+                    playData=cached.data;
+                    playSelection(list,player.position(),false,dash);
+                    return;
+                }
+            }catch(JSONException invalid){recentQualities.clear();}
+        }
+        reloadVodSelection();
+    }
     private void reloadVodSelection(){
         progressiveFallback=false;
         refreshedVodStream=false;
@@ -1400,7 +1491,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     private void integerChoices(String title,final String key,int[] values){List<Option> rows=new ArrayList<>();for(final int value:values)rows.add(new Option(""+value,new Runnable(){public void run(){api.prefs.edit().putInt(key,value).apply();refreshPreferenceViews();}}));options(title,rows);}
     private void editKeywords(){hideModal();modal=new FrameLayout(context);modal.setBackgroundColor(0xbb000000);LinearLayout card=ui.vertical();card.setPadding(ui.px(24),ui.px(20),ui.px(24),ui.px(20));card.setBackgroundDrawable(ui.fill(ui.theme.surface,12));card.addView(ui.title("关键词屏蔽"));final EditText edit=new EditText(context);edit.setTextColor(ui.theme.text);edit.setHintTextColor(ui.theme.muted);edit.setHint("多个关键词用逗号分隔");edit.setText(api.prefs.getString("dm_block",""));card.addView(edit,new LinearLayout.LayoutParams(-1,ui.px(130)));Button save=ui.button("保存");card.addView(save);save.setOnClickListener(new View.OnClickListener(){public void onClick(View v){api.prefs.edit().putString("dm_block",edit.getText().toString()).apply();hideModal();refreshPreferenceViews();}});modal.addView(card,ui.frame(640,-2,Gravity.CENTER));root.addView(modal,new FrameLayout.LayoutParams(-1,-1));edit.requestFocus();}
     private void playerMore(){List<Option> rows=new ArrayList<>();if(video.optBoolean("bl_live")){rows.add(new Option("直播信息\n"+route.title,new Runnable(){public void run(){}}));rows.add(new Option("直播画质",new Runnable(){public void run(){qualityOptions();}}));rows.add(new Option("弹幕设置",new Runnable(){public void run(){danmakuSettings();}}));rows.add(new Option("重新加载直播",new Runnable(){public void run(){loadPlayback(0);}}));options("直播",rows);return;}rows.add(new Option("视频详情\n"+video.optString("desc"),new Runnable(){public void run(){List<Option> detail=new ArrayList<>();detail.add(new Option(video.optString("desc","暂无简介"),new Runnable(){public void run(){}}));options("视频详情",detail);}}));
-        rows.add(new Option("评论",new Runnable(){public void run(){comments(video.optLong("aid"),1);}}));rows.add(new Option("点赞",new Runnable(){public void run(){mutation("/x/web-interface/archive/like",BlApi.map("aid",""+video.optLong("aid"),"like","1"));}}));
+        rows.add(new Option("评论",new Runnable(){public void run(){comments(video.optLong("aid"));}}));rows.add(new Option("点赞",new Runnable(){public void run(){mutation("/x/web-interface/archive/like",BlApi.map("aid",""+video.optLong("aid"),"like","1"));}}));
         rows.add(new Option("投币",new Runnable(){public void run(){List<Option> choices=new ArrayList<>();for(final int n:new int[]{1,2})choices.add(new Option("确认投 "+n+" 枚硬币",new Runnable(){public void run(){mutation("/x/web-interface/coin/add",BlApi.map("aid",""+video.optLong("aid"),"multiply",""+n,"select_like","0"));}}));options("投币",choices);}}));
         rows.add(new Option("收藏",new Runnable(){public void run(){favorite(video);}}));rows.add(new Option("稍后再看",new Runnable(){public void run(){mutation("/x/v2/history/toview/add",BlApi.map("aid",""+video.optLong("aid")));}}));
         rows.add(new Option("一键三连",new Runnable(){public void run(){List<Option> choices=new ArrayList<>();choices.add(new Option("确认点赞、投币并收藏",new Runnable(){public void run(){mutation("/x/web-interface/archive/like/triple",BlApi.map("aid",""+video.optLong("aid")));}}));options("一键三连",choices);}}));options("更多",rows);
@@ -1470,7 +1561,10 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
     private void playerUp(){final JSONObject owner=video==null?null:video.optJSONObject("owner");if(owner==null){message("当前内容没有 UP 主信息",false);return;}List<Option> rows=new ArrayList<>();rows.add(new Option("查看投稿\n"+owner.optString("name"),new Runnable(){public void run(){navigate(new Route("uploads",owner.optString("name"),owner.optString("mid")),true);}}));rows.add(new Option("关注 UP 主",new Runnable(){public void run(){List<Option> confirm=new ArrayList<>();confirm.add(new Option("确认关注 "+owner.optString("name"),new Runnable(){public void run(){mutation("/x/relation/modify",BlApi.map("fid",owner.optString("mid"),"act","1","re_src","11"));}}));options("关注",confirm);}}));rows.add(new Option("取消关注",new Runnable(){public void run(){List<Option> confirm=new ArrayList<>();confirm.add(new Option("确认取消关注 "+owner.optString("name"),new Runnable(){public void run(){mutation("/x/relation/modify",BlApi.map("fid",owner.optString("mid"),"act","2","re_src","11"));}}));options("取消关注",confirm);}}));options(owner.optString("name"),rows);}
     private void qualityOptions(){
         boolean live=video!=null&&video.optBoolean("bl_live");
-        List<Integer> choices=BlStreams.qualities(playData);
+        boolean legacy=!live&&Build.VERSION.SDK_INT<16;
+        List<Integer> choices=legacy?BlStreams.progressiveQualities(playData):BlStreams.qualities(playData);
+        String title=live?"直播画质":"画质（可用画质由账号和接口决定）";
+        if(legacy&&!choices.isEmpty())title="画质 · 兼容线路最高 "+qualityName(choices.get(0));
         if(choices.isEmpty()){
             choices=new ArrayList<>();
             JSONArray accepted=BlApi.array(playData,"accept_quality");
@@ -1489,10 +1583,10 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             values.add(new Option(live?BlLiveStreams.quality(playData,quality):qualityName(quality),()->{
                 api.prefs.edit().putInt(live?"live_quality":"quality",quality).apply();
                 if(live){liveLegacy=false;loadPlayback(0);}
-                else reloadVodSelection();
+                else selectQuality(quality);
             },quality==selected));
         }
-        options(live?"直播画质":"画质（可用画质由账号和接口决定）",values);
+        options(title,values);
     }
     private static String qualityName(int q){switch(q){case 16:return "360P";case 32:return "480P";case 64:return "720P";case 74:return "720P 60帧";case BlStreams.QUALITY_1080P:return "1080P";case 112:return "1080P+";case 116:return "1080P 60帧";case 120:return "4K";case BlStreams.QUALITY_HDR:return "HDR";case 126:return "杜比视界";case BlStreams.QUALITY_8K:return "8K";default:return "画质 "+q;}}
     private void episodeOptions(JSONObject data,long ep){
@@ -1523,7 +1617,19 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             openingPanel=parent;try{options("字幕",choices);}finally{openingPanel=null;}
         }});
     }
-    private void comments(final long aid,final int page){if(aid<=0){message("当前内容无视频评论",false);return;}final int token=generation;submit(new Job(){public Object run()throws Exception{return api.comments(aid,page);}},token,new Result(){public void show(Object value)throws Exception{JSONArray replies=(JSONArray)value;List<Option> values=new ArrayList<>();for(int i=0;i<replies.length();i++){JSONObject reply=replies.getJSONObject(i),member=reply.optJSONObject("member"),body=reply.optJSONObject("content");values.add(new Option((member==null?"":member.optString("uname"))+" · "+reply.optLong("like")+" 赞\n"+(body==null?"":body.optString("message")),new Runnable(){public void run(){}}));}if(replies.length()>=20)values.add(new Option("下一页",new Runnable(){public void run(){comments(aid,page+1);}}));options("热门评论 · 第 "+page+" 页",values);}});}
+    private BlCommentsView commentView;
+    private void comments(long aid){
+        if(aid<=0){message("当前内容无视频评论",false);return;}
+        hideModal();
+        modalGeneration++;
+        modalFocus=root.findFocus();
+        modal=new FrameLayout(context);
+        modal.setBackgroundColor(player==null?0xbb101010:0x55101010);
+        commentView=new BlCommentsView(ui,images,api,jobs,aid,this::hideModal);
+        modal.addView(commentView,ui.frame(player==null?800:570,player==null?650:-1,
+                player==null?Gravity.CENTER:Gravity.RIGHT));
+        root.addView(modal,new FrameLayout.LayoutParams(-1,-1));
+    }
     private void favorite(final JSONObject data){final int token=generation;submit(new Job(){public Object run()throws Exception{return api.favoriteFolders();}},token,new Result(){public void show(Object value)throws Exception{JSONArray folders=(JSONArray)value;List<Option> values=new ArrayList<>();for(int i=0;i<folders.length();i++){final JSONObject f=folders.getJSONObject(i);values.add(new Option("收藏到 · "+f.optString("title"),new Runnable(){public void run(){mutation("/x/v3/fav/resource/deal",BlApi.map("rid",""+data.optLong("aid"),"type","2","add_media_ids",f.optString("id")));}}));}options("选择收藏夹",values);}});}
     private void mutation(final String path,final Map<String,String> data){final int token=generation;submit(new Job(){public Object run()throws Exception{List<String> pairs=new ArrayList<>();for(Map.Entry<String,String> p:data.entrySet()){pairs.add(p.getKey());pairs.add(p.getValue());}return api.post(path,pairs.toArray(new String[0]));}},token,new Result(){public void show(Object value){message("操作成功",false);}});}
     private void renderLogin(final LinearLayout page){
@@ -1641,8 +1747,8 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
         list.requestFocusFromTouch();
         list.setSelection(value.selection);
     }
-    private void backPanel(){Panel parent=panel==null?null:panel.parent;if(parent==null)hideModal();else showPanel(parent);}
-    private void hideModal(){panel=null;modalGeneration++;if(modal!=null){root.removeView(modal);modal=null;if(modalFocus!=null)modalFocus.requestFocus();modalFocus=null;}}
+    private void backPanel(){if(commentView!=null&&commentView.back())return;Panel parent=panel==null?null:panel.parent;if(parent==null)hideModal();else showPanel(parent);}
+    private void hideModal(){if(commentView!=null){commentView.dispose();commentView=null;}panel=null;modalGeneration++;if(modal!=null){root.removeView(modal);modal=null;if(modalFocus!=null)modalFocus.requestFocus();modalFocus=null;}}
     private String diagnosticContext(){return "页面="+(route==null?"启动":route.kind)+"; 登录="+api.signedIn()+(video==null?"":"; BV="+video.optString("bvid")+"; cid="+cid+"; P="+(partIndex+1))+"; 请求画质="+api.prefs.getInt("quality",64);}
     private void reportFailure(String stage,Throwable error,boolean visible){BlDiagnostics.Entry entry=api.diagnostics.record(stage,error,diagnosticContext());if(visible){if(player!=null)player.requestFailure(entry.summary);message(entry.summary+" · 查看错误详情",true);}}
     private void showDiagnostics(){
@@ -1736,7 +1842,7 @@ public final class BlPlugin implements ChannelPlugin,ChannelPlugin.NativePage {
             catch(Exception error){api.diagnostics.record("观看历史同步",error,"");}
         });
     }
-    private void closePlayer(){playbackGeneration++;if(liveDanmaku!=null){liveDanmaku.close();liveDanmaku=null;}if(dmFeed!=null){dmFeed.close();dmFeed=null;}dmCid=0;if(player!=null){savePlaybackPosition(true);if(playbackHost!=null)playbackHost.report(null,null);player.close();retired.add(player);player=null;for(Iterator<BlPlayer> i=retired.iterator();i.hasNext();)try{if(i.next().awaitRelease(0))i.remove();}catch(InterruptedException e){Thread.currentThread().interrupt();}}}
+    private void closePlayer(){recentQualities.clear();playbackGeneration++;if(liveDanmaku!=null){liveDanmaku.close();liveDanmaku=null;}if(dmFeed!=null){dmFeed.close();dmFeed=null;}dmCid=0;if(player!=null){savePlaybackPosition(true);if(playbackHost!=null)playbackHost.report(null,null);player.close();retired.add(player);player=null;for(Iterator<BlPlayer> i=retired.iterator();i.hasNext();)try{if(i.next().awaitRelease(0))i.remove();}catch(InterruptedException e){Thread.currentThread().interrupt();}}}
     /** Back first dismisses an in-View modal, then pops the native route stack. */
     public boolean onBack(){if(modal!=null){backPanel();return true;}if(player!=null&&player.back())return true;if(history.isEmpty())return false;saveRoute();closePlayer();route=history.pop();render();return true;}
     /** Host visibility drives media and timers without an Activity inside this JAR. */

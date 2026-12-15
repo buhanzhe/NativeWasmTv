@@ -5,6 +5,8 @@ args.add_argument('--dash-resume',action='store_true',help='Cut the video respon
 args.add_argument('--seek-stall',action='store_true',help='Stall the initial DASH video read while allowing later seek ranges')
 args.add_argument('--check-media-cache',action='store_true',help='Require playback requests to opt out of HTTP cache storage')
 args.add_argument('--dense-danmaku',action='store_true',help='Fill available scrolling lanes for animation measurements')
+args.add_argument('--uhd',action='store_true',help='Offer an owned 4K60 AVC clip named uhd-avc.mp4 beside the ordinary fixture')
+args.add_argument('--uhd-stall-ms',type=int,default=0,help='Pause the 4K source at the 16 MiB boundary')
 args.add_argument('--film-latency-ms',type=int,default=0,help='Delay film catalog, detail and cover requests for UI latency tests')
 options=args.parse_args()
 ROOT=pathlib.Path(__file__).resolve().parents[3]
@@ -100,7 +102,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
   if p.path=='/cover.png':
    if q.get('film'):time.sleep(options.film_latency_ms/2000)
    return self.response(200,(ROOT/'plugins/bl/assets/background.png').read_bytes(),'image/png')
-  if p.path in ['/video.mp4','/video-only.mp4','/audio-only.m4a','/hevc.mp4','/hi-res.m4a','/dolby.m4a','/ac3.m4a']:
+  if p.path in ['/video.mp4','/video-only.mp4','/audio-only.m4a','/hevc.mp4','/hi-res.m4a','/dolby.m4a','/ac3.m4a','/uhd-avc.mp4']:
    if options.check_media_cache and 'no-store' not in self.headers.get('Cache-Control',''):
     return self.response(400,b'Media must request no-store','text/plain')
    if q.get('fail',['0'])[0]=='1':return self.response(403,b'fixture CDN failure','text/plain')
@@ -125,8 +127,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
       prefix=f.read(524288);self.wfile.write(prefix);left-=len(prefix)
       print('DASH initial video read stalled',flush=True)
       time.sleep(16)
+     stall_at=16*1024*1024 if options.uhd_stall_ms>0 and p.path=='/uhd-avc.mp4' and a<=16*1024*1024<=b else -1
      while left:
-      data=f.read(min(left,32768))
+      offset_in_file=f.tell()
+      if offset_in_file==stall_at:
+       print(f'4K fixture stalls for {options.uhd_stall_ms} ms',flush=True)
+       time.sleep(options.uhd_stall_ms/1000)
+       stall_at=-1
+      available=stall_at-offset_in_file if stall_at>offset_in_file else left
+      data=f.read(min(left,32768,available))
       if not data:break
       self.wfile.write(data);left-=len(data)
    return
@@ -226,6 +235,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     dash={'duration':40,'video':[dict(dash_track(i,'video-only.mp4','avc1.42c01e',600000),codecid=7) for i in (16,32,64)],
           'audio':[dash_track(30216,'audio-only.m4a','mp4a.40.2',64000,snake_case=True)]}
     data['dash']=dash
+    if options.uhd:
+     data['accept_quality'].append(120)
+     dash['video'].append(dict(dash_track(120,'uhd-avc.mp4','avc1.640034',28000000),
+                               codecid=7,width=3840,height=2160,frameRate='60'))
     if options.dash_resume:
      for track in dash['video']:
       mirror=track['backupUrl'][0]

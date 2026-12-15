@@ -12,7 +12,11 @@ def method(start, end):
     return src[src.index(start):src.index(end, src.index(start))]
 
 methods = method('    private static String channelIdFor(', '    private volatile boolean restoringCache;')
+methods += method('    private static boolean shouldUseNewDay(', '    private static List<Program> programsFor(')
 methods += method('    private static void mergeGuide(', '    private static void notifyListener(')
+guide_days = (root / 'app/src/main/java/xiao/bu/tv/EpgGuideDays.java').read_text(encoding='utf8')
+guide_days = guide_days[guide_days.index('final class EpgGuideDays'):].replace(
+    'final class EpgGuideDays', 'static final class EpgGuideDays').replace('EpgManager.', '')
 methods += method('    static long dayStart(', '    private void writeCache(')
 methods += src[src.index('    private static Guide parse('):src.rfind('\n}')]
 
@@ -32,6 +36,7 @@ public class EpgMatchingCheck {
   Map<String,List<Program>> programsByChannel=new HashMap<>();
  }
  METHODS
+ GUIDE_DAYS
  static int checks;
  static void check(boolean value,String reason){checks++;if(!value)throw new AssertionError(reason);}
  static void name(String raw,String expected){check(expected.equals(normalize(raw)),raw+" -> "+normalize(raw));}
@@ -79,9 +84,38 @@ public class EpgMatchingCheck {
   Guide target=new Guide();mergeGuide(target,g);
   check(target.programsByChannel.size()==5,"Regional or UHD guide dropped while merging");
   Guide fallback=new Guide();add(fallback,"otherAsia","CCTV4中文国际");add(fallback,"otherUHD","CCTV4K超高清");
+  fallback.logosByChannel.put("otherAsia","https://example.test/asia.png");
   mergeGuide(target,fallback);check(target.programsByChannel.size()==5,"Fallback source replaced or duplicated preferred schedules");
+  check("https://example.test/asia.png".equals(target.logosByChannel.get("asia.xmltv")),"Missing fallback logo");
+  Guide icons=new Guide(),iconMerge=new Guide(),schedule=new Guide();
+  icons.channelByAlias.put(normalize("台标测试"),"source.one");
+  icons.logosByChannel.put("source.one","https://example.test/one.png");
+  mergeGuide(iconMerge,icons);lookup(iconMerge,"台标测试",null,"source.one");
+  add(schedule,"source.two","台标测试");schedule.logosByChannel.put("source.two","https://example.test/two.png");
+  mergeGuide(iconMerge,schedule);
+  check(iconMerge.programsByChannel.containsKey("source.one"),"An icon-only channel blocked later schedules");
+  check("https://example.test/one.png".equals(iconMerge.logosByChannel.get("source.one")),"Later source changed the preferred icon");
   lookup(target,"CCTV4",null,"asia.xmltv");lookup(target,"CCTV4欧洲",null,"europe.xmltv");
   lookup(target,"CCTV4美洲",null,"america.xmltv");lookup(target,"CCTV4K",null,"uhd.xmltv");
+  long today=dayStart(System.currentTimeMillis());
+  Guide missingToday=new Guide();add(missingToday,"primary-jilin","吉林卫视");
+  Program yesterday=new Program(today-3600000,today,"yesterday","");
+  missingToday.programsByChannel.put("primary-jilin",Collections.singletonList(yesterday));
+  Guide supplement=new Guide();add(supplement,"51","吉林卫视HD");
+  Program current=new Program(today,today+3600000,"today","");
+  supplement.programsByChannel.put("51",Collections.singletonList(current));
+  add(supplement,"42","甘肃卫视");
+  supplement.programsByChannel.put("42",Collections.singletonList(current));
+  mergeGuide(missingToday,supplement);
+  lookup(missingToday,"吉林卫视",null,"primary-jilin");lookup(missingToday,"甘肃卫视",null,"42");
+  check(missingToday.programsByChannel.get("primary-jilin").equals(Arrays.asList(yesterday,current)),
+        "Missing day was not filled while preserving earlier programmes");
+  Program preferred=new Program(today,today+3600000,"preferred","");
+  Guide fresh=new Guide();add(fresh,"primary-jilin","吉林卫视");
+  fresh.programsByChannel.put("primary-jilin",Collections.singletonList(preferred));
+  mergeGuide(fresh,supplement);
+  check(fresh.programsByChannel.get("primary-jilin").equals(Collections.singletonList(preferred)),
+        "Supplemental programme replaced today's primary schedule");
   String[] ids={"CCTV4","CCTV4-EU","CCTV4-AME","CCTV4K Ultra","CCTV4CaseA","CCTV4CaseB"};
   String[] labels={"CCTV4中文国际","CCTV4EUO","CCTV4AME","CCTV4K超高清","Opaque A","Opaque B"};
   StringBuilder xml=new StringBuilder("<tv>");long now=System.currentTimeMillis();
@@ -127,7 +161,7 @@ public class EpgMatchingCheck {
   System.out.println("PASS "+checks+" EPG identity checks: CCTV4 Asia/Europe/Americas, 4K/8K suffixes, exact opaque IDs, missing schedules and source priority");
   System.out.println("PASS streaming XML cache under a 16 MiB heap, exact/over-limit streams, gzip expansion limit and failure cleanup");
  }
-}'''.replace('METHODS', methods).replace('CONSTANTS', '\n'.join(
+}'''.replace('METHODS', methods).replace('GUIDE_DAYS', guide_days).replace('CONSTANTS', '\n'.join(
     re.findall(r'    private static final (?:int MAX_XML_BYTES|String XML_RELAXED) = .*;', src)))
 
 with tempfile.TemporaryDirectory() as folder:

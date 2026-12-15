@@ -5,16 +5,34 @@ import android.content.ContextWrapper;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.*;
 import android.widget.PopupWindow;
 import xiao.bu.tv.skin.TvUi;
 
 /** Popup lifetime only. Layout, focus, recycling and drawing live in the JAR. */
 final class TvUiMenu {
+    private static final long IDLE_DISMISS_MS = 3000L;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable dismissIdleMenu = this::dismiss;
     private PopupWindow popup;
     private final LegacyMenuOverlay legacy=new LegacyMenuOverlay();
     private TvUi.Events exitEvents;
+    private boolean dismissWhenIdle;
+
+    void onInteraction() {
+        ui.removeCallbacks(dismissIdleMenu);
+        if (dismissWhenIdle) ui.postDelayed(dismissIdleMenu, IDLE_DISMISS_MS);
+    }
+
+    private void setIdleDismiss(boolean enabled) {
+        dismissWhenIdle = enabled;
+        onInteraction();
+    }
+
     void dismiss(){
+        setIdleDismiss(false);
         legacy.dismiss();
         PopupWindow old=popup;popup=null;exitEvents=null;
         if(old!=null)try{old.dismiss();}catch(IllegalArgumentException detached){
@@ -67,13 +85,17 @@ final class TvUiMenu {
         if(menu&&content instanceof xiao.bu.tv.skin.SharedTvUi.MenuWidth)
             width=Math.min(maxWidth,((xiao.bu.tv.skin.SharedTvUi.MenuWidth)content).preferredWidth(height));
         if(legacy.show(anchor,content,width,height,horizontalInset,verticalInset,menu)){
-            exitEvents=exit?events:null;return;
+            exitEvents=exit?events:null;
+            setIdleDismiss(menu);
+            return;
         }
         // Android's focusable PopupWindow consumes BACK itself and only dismisses.
         // Keep exit keys in the Activity, forwarding DPAD/ENTER to the same renderer.
         popup=new PopupWindow(content,width,height,false);exitEvents=exit?events:null;
         PopupWindow shown=popup;
-        shown.setOnDismissListener(()->{if(popup==shown){popup=null;exitEvents=null;}});
+        shown.setOnDismissListener(()->{
+            if(popup==shown){popup=null;exitEvents=null;setIdleDismiss(false);}
+        });
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));popup.setOutsideTouchable(true);popup.setAnimationStyle(0);
         popup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
         popup.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
@@ -87,6 +109,7 @@ final class TvUiMenu {
         popup.setFocusable(!exit);popup.update();
         inheritWindow(activity,content);
         content.requestFocus();
+        setIdleDismiss(menu);
     }
     private static Activity findActivity(Context context){
         while(context instanceof ContextWrapper){

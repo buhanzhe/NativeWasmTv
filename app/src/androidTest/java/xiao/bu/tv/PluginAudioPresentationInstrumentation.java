@@ -5,6 +5,7 @@ import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.view.View;
@@ -62,7 +63,7 @@ public final class PluginAudioPresentationInstrumentation extends Instrumentatio
     private void title(String expected) throws Exception { waitFor("track title "+expected,()->artwork()!=null&&expected.equals(field(artwork(),"title"))); check(true,"artwork title = "+expected); }
     private void choose(String style) throws Exception { check(api("/api/radio-ui",new JSONObject().put("id",style)).optString("selected").equals(style),"selected "+style);waitFor(style+" applied",()->artwork()!=null&&((Boolean)field(artwork(),"optical"))==style.equals("optical")); }
     private void audio() throws Exception { waitFor("audio playing",()->{JSONObject s=api("/api/media?detail=0",null);return s.optBoolean("playing")&&s.optBoolean("audioOnly");}); }
-    private View hostView(String name) { return activity.findViewById(activity.getResources().getIdentifier(name,"id","xiao.bu.tv")); }
+    private View hostView(String name) { return activity.findViewById(activity.getResources().getIdentifier(name,"id",activity.getPackageName())); }
     private void noChannelCard(String label) { waitForIdleSync();check(hostView("channel_bar")!=null&&hostView("channel_bar").getVisibility()!=View.VISIBLE,label+": channel card hidden"); }
     private View named(View view,String description) { if(description.equals(view.getContentDescription()))return view;if(view instanceof ViewGroup)for(int i=0;i<((ViewGroup)view).getChildCount();i++){View found=named(((ViewGroup)view).getChildAt(i),description);if(found!=null)return found;}return null; }
     private void screenshot(String name) throws Exception { Bitmap b=getUiAutomation().takeScreenshot();check(b!=null,"screenshot "+name);File p=new File(activity.getExternalFilesDir(null),"audio-"+name+".png");try(OutputStream out=new FileOutputStream(p)){b.compress(Bitmap.CompressFormat.PNG,100,out);}b.recycle();log("CAPTURE "+name+" "+p); }
@@ -131,13 +132,235 @@ public final class PluginAudioPresentationInstrumentation extends Instrumentatio
         waitForIdleSync();
         sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
     }
+    private void openHudSample(String uri, int index) throws Exception {
+        if (plugin == null) {
+            open(uri, "TVBox");
+            ready();
+        } else {
+            for (int i = 0; i < 2 && !root.isShown(); i++) runOnMainSync(activity::onBackPressed);
+        }
+        waitFor("media samples", () -> field(plugin, "currentSite") != null);
+        try {
+            waitFor("TVBox page layout", () -> root.isShown() && root.getWidth() > 0 && root.getHeight() > 0);
+        } catch (AssertionError timeout) {
+            log("Browse view " + viewState(root) + ", container=" + viewState((View) field(plugin, "container"))
+                    + ", host=" + viewState((View) field(activity, "root")));
+            throw timeout;
+        }
+        Object home = field(plugin, "currentSite");
+        Object site = field(home, "site");
+        JSONObject item = ((org.json.JSONArray) field(home, "videos")).getJSONObject(index);
+        Method openVideo = plugin.getClass().getDeclaredMethod("openVideo", site.getClass(), JSONObject.class, boolean.class);
+        openVideo.setAccessible(true);
+        waitFor("TVBox browse page hides playback HUD", () -> hostView("debug_info_overlay").getVisibility() == View.GONE);
+        runOnMainSync(() -> {
+            try { openVideo.invoke(plugin, site, item, true); }
+            catch (Exception error) { throw new AssertionError(error); }
+        });
+    }
+
+    private boolean hudContains(String media, String metrics) {
+        android.widget.TextView hud = (android.widget.TextView) hostView("debug_info_overlay");
+        String text = hud.getText().toString();
+        return hud.isShown() && text.contains(media) && text.contains(metrics) && text.contains(" fps");
+    }
+
+    private void playbackHud(String uri) throws Exception {
+        waitFor("isolated host control server", () -> {
+            LocalControlServer server = (LocalControlServer) field(activity, "controlServer");
+            if (server == null || server.getPort() == 0) return false;
+            port = server.getPort();
+            return api("/api/media?detail=0", null).optBoolean("ok");
+        });
+        api("/api/settings", new JSONObject().put("showDebugInfo", true).put("showNetworkSpeed", true));
+        openHudSample(uri, 0);
+        waitFor("MP4 first frame", () -> api("/api/media?detail=0", null).optBoolean("videoFrameConfirmed"));
+        waitFor("MP4 playback HUD", () -> {
+            JSONObject state = api("/api/media?detail=0", null);
+            JSONObject stats = state.optJSONObject("currentSourceStats");
+            return state.optBoolean("videoFrameConfirmed") && state.optBoolean("playing")
+                    && stats != null && stats.optDouble("frameRate", 0) > 0
+                    && hudContains("/fixture.mp4?cms=1", "H264");
+        });
+        check(true, "Host MP4 HUD displays current media URL, codec and FPS");
+        waitFor("MP4 playback for 10s", () -> api("/api/media?detail=0", null).optLong("positionMs") >= 10000);
+        screenshot("tvbox-mp4-hud");
+
+        openHudSample(uri, 1);
+        waitFor("DASH player", () -> field(plugin, "dashPlayer") != null);
+        Object dash = field(plugin, "dashPlayer");
+        Object exo = field(dash, "player");
+        SystemClock.sleep(1200);
+        runOnMainSync(() -> {
+            try {
+                View display = (View) field(dash, "surface");
+                log("DASH output " + viewState(display) + ", parent=" + viewState((View) dash)
+                        + ", container=" + viewState((View) field(plugin, "container"))
+                        + ", preparing=" + field(dash, "prepareStarted"));
+            } catch (Exception error) { throw new AssertionError(error); }
+        });
+        try {
+            waitFor("DASH playback HUD", () -> {
+                JSONObject state = api("/api/media?detail=0", null);
+                JSONObject stats = state.optJSONObject("currentSourceStats");
+                return stats != null && "TVBox".equals(stats.optString("plugin"))
+                        && stats.optInt("width") > 0 && stats.optInt("height") > 0
+                        && stats.optDouble("actualFrameRate", 0) > 0 && stats.optDouble("videoStreamFrameRate", 0) > 0
+                        && "H.264".equals(stats.optString("videoCodec")) && "AAC".equals(stats.optString("audioCodec"))
+                        && state.optLong("networkDownloadedBytes") > 0 && hudContains(".mpd?fixture=dash", "ExoPlayer");
+            });
+        } catch (AssertionError timeout) {
+            JSONObject state = api("/api/media?detail=0", null);
+            log("DASH state " + state.optJSONObject("currentSourceStats")
+                    + ", downloadedBytes=" + state.optLong("networkDownloadedBytes")
+                    + ", firstFrame=" + field(dash, "rendered") + ", position=" + dashPosition(exo)
+                    + ", HUD matches=" + hudContains(".mpd?fixture=dash", "ExoPlayer"));
+            throw timeout;
+        }
+        check(true, "DASH HUD reports MPD URL, resolution, source/output FPS, codecs and traffic");
+        waitFor("DASH playback for 10s", () -> dashPosition(exo) >= 10000);
+        screenshot("tvbox-dash-hud");
+        for (int i = 0; i < 2 && !root.isShown(); i++) runOnMainSync(activity::onBackPressed);
+        waitFor("DASH diagnostics cleared on exit", () -> root.isShown()
+                && hostView("debug_info_overlay").getVisibility() == View.GONE
+                && !api("/api/media?detail=0", null).getJSONObject("currentSourceStats").has("plugin"));
+    }
+
+    private static String viewState(View view) {
+        return view.getClass().getSimpleName() + " " + view.getWidth() + "x" + view.getHeight()
+                + " shown=" + view.isShown() + " hardware=" + view.isHardwareAccelerated()
+                + " attached=" + (view.getWindowToken() != null) + " window=" + view.getWindowVisibility();
+    }
+
+    private void remoteTap(int code) {
+        long down = SystemClock.uptimeMillis();
+        sendKeySync(new KeyEvent(down, down, KeyEvent.ACTION_DOWN, code, 0));
+        sendKeySync(new KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, code, 0));
+    }
+
+    private void siteCategoryRemote(String configuration) throws Exception {
+        android.content.SharedPreferences preferences = activity.getSharedPreferences("tvbox-last-sites", 0);
+        String oldSelection = preferences.getString(configuration, null);
+        preferences.edit().putString(configuration, "[\"key:MTV1\"]").commit();
+        try {
+            String uri = "ntv-plugin://local/tvbox.jar?url=" + URLEncoder.encode(configuration, "UTF-8");
+            open(uri, "TVBox");
+            ready();
+            waitFor("MusicGuard home", () -> {
+                Object home = field(plugin, "currentSite");
+                return home != null && "MTV1".equals(field(field(home, "site"), "key"));
+            });
+            ViewGroup tabs = (ViewGroup) field(plugin, "categoryButtons");
+            org.json.JSONArray categories = (org.json.JSONArray) field(field(plugin, "currentSite"), "categories");
+            if (categories == null || categories.length() == 0) throw new AssertionError("Empty MusicGuard category list");
+            waitFor("laid out category tabs", () -> tabs.getWidth() > 0 && tabs.getChildCount() >= categories.length() + 1);
+            int visible = 0;
+            for (int i = 1; i <= categories.length(); i++) {
+                View child = tabs.getChildAt(i);
+                android.graphics.Rect bounds = new android.graphics.Rect();
+                if (child.getGlobalVisibleRect(bounds) && bounds.width() >= child.getWidth()) visible++;
+            }
+            log("MusicGuard category strip: " + visible + " fully visible of " + categories.length());
+            setInTouchMode(false);
+            runOnMainSync(() -> tabs.getChildAt(0).requestFocusFromTouch());
+            for (int i = 1; i <= categories.length(); i++) {
+                View category = tabs.getChildAt(i);
+                remoteTap(KeyEvent.KEYCODE_DPAD_RIGHT);
+                waitFor("focus " + categories.getJSONObject(i - 1).optString("type_name"), category::isFocused);
+            }
+            check(true, "Remote reaches all " + categories.length() + " MusicGuard categories");
+            View categoryMenu = (View) field(plugin, "homeCategories");
+            android.graphics.Rect menuBounds = new android.graphics.Rect();
+            check(categoryMenu.getGlobalVisibleRect(menuBounds) && menuBounds.width() >= categoryMenu.getWidth(),
+                    "Category menu remains visible after the header scrolls");
+            runOnMainSync(() -> tabs.getChildAt(0).requestFocusFromTouch());
+            remoteTap(KeyEvent.KEYCODE_DPAD_LEFT);
+            waitFor("category menu focus", categoryMenu::isFocused);
+            remoteTap(KeyEvent.KEYCODE_DPAD_CENTER);
+            waitFor("all music categories visible in the category grid", () -> {
+                GridView list = (GridView) field(plugin, "grid");
+                return list != null && list.getCount() == categories.length();
+            });
+            GridView list = (GridView) field(plugin, "grid");
+            for (int i = 0; i < categories.length(); i++) {
+                check(categories.getJSONObject(i).getString("type_name").equals(field(list.getItemAtPosition(i), "title")),
+                        "The category grid preserves category " + (i + 1));
+            }
+        } finally {
+            if (oldSelection == null) preferences.edit().remove(configuration).commit();
+            else preferences.edit().putString(configuration, oldSelection).commit();
+        }
+    }
+
+    private void musicRemote(String uri, String engine) throws Exception {
+        openHudSample(uri, 2);
+        try {
+            audio();
+        } catch (AssertionError timeout) {
+            JSONObject state = api("/api/media?detail=0", null);
+            DirectVideoView output = (DirectVideoView) field(activity, "videoView");
+            log("Audio state playing=" + state.optBoolean("playing") + ", audioOnly=" + state.optBoolean("audioOnly")
+                    + ", position=" + state.optLong("positionMs") + ", output=" + viewState(output)
+                    + ", surface=" + output.isSurfaceReady() + ", pending=" + (field(activity, "pendingPlayerChannel") != null));
+            throw timeout;
+        }
+        waitFor("audio player window focus", activity::hasWindowFocus);
+        ChannelPlugin current = plugin;
+        remoteTap(KeyEvent.KEYCODE_DPAD_DOWN);
+        waitFor("audio controls focus", () -> focused("暂停"));
+        remoteTap(KeyEvent.KEYCODE_BUTTON_SELECT);
+        waitFor("audio pauses with remote OK", () -> !api("/api/media?detail=0", null).optBoolean("playing"));
+        remoteTap(KeyEvent.KEYCODE_DPAD_RIGHT);
+        waitFor("audio forward button focus", () -> focused("快进 5 秒"));
+        long position = api("/api/media?detail=0", null).optLong("positionMs");
+        remoteTap(KeyEvent.KEYCODE_BUTTON_A);
+        waitFor("audio seeks from focused button", () -> api("/api/media?detail=0", null).optLong("positionMs") >= position + 4000);
+        remoteTap(KeyEvent.KEYCODE_DPAD_UP);
+        remoteTap(KeyEvent.KEYCODE_DPAD_LEFT);
+        waitFor("audio progress bar rewinds", () -> api("/api/media?detail=0", null).optLong("positionMs") < position + 2000);
+        remoteTap(KeyEvent.KEYCODE_DPAD_DOWN);
+        remoteTap(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor("audio resumes with remote OK", () -> api("/api/media?detail=0", null).optBoolean("playing"));
+        check(currentPlugin() == current && !root.isShown(), engine + " music remote stays in the TVBox player");
+        screenshot("tvbox-music-controls-" + engine);
+    }
+
     @Override public void onStart() {
         int result=Activity.RESULT_CANCELED;String originalEngine=null;
+        PowerManager power = (PowerManager) getTargetContext().getSystemService(android.content.Context.POWER_SERVICE);
+        PowerManager.WakeLock wake = power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                | PowerManager.ACQUIRE_CAUSES_WAKEUP, "ntv:tvbox-playback-test");
         try {
-            log("LAUNCH_HOST");activity=startActivitySync(new Intent().setClassName("xiao.bu.tv","xiao.bu.tv.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            runOnMainSync(()->activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+            wake.acquire(150000L);
+            log("LAUNCH_HOST");activity=startActivitySync(new Intent().setClassName(getTargetContext().getPackageName(),"xiao.bu.tv.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            runOnMainSync(() -> activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+                    | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                    | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON));
             originalEngine=(String)field(activity,args.getString("engineField","playerEngine"));install();engine("ijk");
-            String uri="ntv-plugin://local/tvbox.jar?url="+URLEncoder.encode(base+"/config","UTF-8");open(uri,"TVBox");ready();findPort();nativeRemote();grid(0);grid(0);grid(0);audio();choose("classic");title("BIGBANG - IF YOU");
+            String categoryConfig = args.getString("categoryConfig");
+            if (categoryConfig != null) {
+                siteCategoryRemote(categoryConfig);
+                result = Activity.RESULT_OK;
+                return;
+            }
+            String uri="ntv-plugin://local/tvbox.jar?url="+URLEncoder.encode(base+"/config","UTF-8");
+            if ("true".equals(args.getString("playbackHud"))) {
+                playbackHud(uri);
+                if ("true".equals(args.getString("musicRemote"))) {
+                    musicRemote(uri, "ijk");
+                    engine("system");
+                    musicRemote(uri, "system");
+                    engine("ijk");
+                    openHudSample(uri, 0);
+                    waitFor("MP4 first frame after music", () -> api("/api/media?detail=0", null)
+                            .optBoolean("videoFrameConfirmed"));
+                    check(true, "Host video resumes after playing music");
+                }
+                result=Activity.RESULT_OK;
+                return;
+            }
+            open(uri,"TVBox");ready();findPort();nativeRemote();grid(0);grid(0);grid(0);audio();choose("classic");title("BIGBANG - IF YOU");
             ChannelPlugin.VodHost oldHost=(ChannelPlugin.VodHost)field(plugin,"host");Object first=player();long position=api("/api/media?detail=0",null).optLong("positionMs");
             choose("optical");title("BIGBANG - IF YOU");check(player()==first&&api("/api/media?detail=0",null).optBoolean("playing"),"style switch keeps the same audio player");check(api("/api/media?detail=0",null).optLong("positionMs")>=position,"style switch preserves progress");screenshot("optical-first-track");
             for(int i=0;i<4&&!root.isShown();i++){sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);SystemClock.sleep(150);}check(root.isShown(),"returned to song list");grid(1);audio();title("BIGBANG - 하루하루");check(player()!=first,"new song has a new playback session");
@@ -158,7 +381,10 @@ public final class PluginAudioPresentationInstrumentation extends Instrumentatio
             api("/api/media/control",new JSONObject().put("action","pause"));waitFor("ordinary channel card",()->hostView("channel_bar").getVisibility()==View.VISIBLE);check(true,"ordinary channels retain their information card");
             result=Activity.RESULT_OK;
         } catch(Throwable failure) { log("FAIL "+android.util.Log.getStackTraceString(failure)); }
-        finally { if(originalEngine!=null)try{engine(originalEngine);}catch(Exception ignored){} }
-        Bundle done=new Bundle();done.putString("stream","PLUGIN_AUDIO="+(result==Activity.RESULT_OK?"PASS":"FAIL")+"\n");finish(result,done);
+        finally {
+            if (wake.isHeld()) wake.release();
+            if(originalEngine!=null)try{engine(originalEngine);}catch(Exception ignored){}
+            Bundle done=new Bundle();done.putString("stream","PLUGIN_AUDIO="+(result==Activity.RESULT_OK?"PASS":"FAIL")+"\n");finish(result,done);
+        }
     }
 }

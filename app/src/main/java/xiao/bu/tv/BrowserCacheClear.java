@@ -46,7 +46,7 @@ final class BrowserCacheClear {
             // Obsolete proxy files have no live readers. Never recurse through
             // the app's general cache: replay video and metadata stay intact.
             File obsolete=new File(context.getCacheDir(),"browser");
-            if(obsolete.getCanonicalFile().getParentFile().equals(context.getCacheDir().getCanonicalFile()))
+            if(obsolete.getCanonicalFile().equals(new File(context.getCacheDir().getCanonicalFile(), "browser")))
                 remove(obsolete,obsolete.getCanonicalPath(),new HashSet<String>());
             else obsolete.delete(); // Unlink an unexpected symlink; never follow it.
             long start=SystemClock.elapsedRealtime(),previous=-1;int stable=0;
@@ -71,16 +71,24 @@ final class BrowserCacheClear {
     private static Map<String,Long> snapshot(Context c){
         Map<String,Long> files=new HashMap<>();
         collect(c.getDir("webview",Context.MODE_PRIVATE),false,files);
-        for(String name:new String[]{"webview","WebView","webviewCacheChromium","browser","web-resource-http-cache","lite-http-cache"})collect(new File(c.getCacheDir(),name),true,files);
+        for(String name:new String[]{"webview","WebView","webviewCacheChromium","browser","web-resource-http-cache","lite-http-cache","lite-http"})collect(new File(c.getCacheDir(),name),true,files);
         return files;
     }
     private static void collect(File file,boolean cache,Map<String,Long> files){
-        try{collect(file,cache,files,file.getCanonicalPath(),new HashSet<String>());}catch(IOException ignored){}
+        try{
+            if (!file.getCanonicalFile().equals(new File(file.getParentFile().getCanonicalFile(), file.getName()))) return;
+            collect(file,cache,files,file.getCanonicalPath(),new HashSet<String>());
+        }catch(IOException ignored){}
     }
     private static void collect(File file,boolean cache,Map<String,Long> files,String root,Set<String> seen)throws IOException{
         String path=file.getCanonicalPath();
         if(!path.equals(root)&&!path.startsWith(root+File.separator)||!seen.add(path))return;
-        cache|=file.getName().toLowerCase(Locale.US).contains("cache");
+        // WebStorage and service-worker CacheStorage hold site data, not disposable HTTP responses.
+        String name=file.getName().toLowerCase(Locale.US);
+        if ("cachestorage".equals(name) || "service worker".equals(name)) return;
+        cache|=name.equals("cache")||name.equals("code cache")||name.equals("gpucache")
+                ||name.equals("application cache")||name.equals("cache_data");
+        if (name.equals("journal") || name.equals("journal.bkp") || name.equals("journal.tmp")) return;
         if(file.isFile()){if(cache)files.put(path,Math.max(0,file.length()));return;}
         File[] children=file.listFiles();if(children!=null)for(File child:children)collect(child,cache,files,root,seen);
     }

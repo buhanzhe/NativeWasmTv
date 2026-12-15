@@ -23,6 +23,7 @@ final class JarChannelRuntime {
     interface Callback extends ChannelPlugin.Host {
         boolean current();
         default void ready() { }
+        default void prepareVod() { }
         default void playVod(String url, JSONObject headers) { play(url); }
         default void stopVod() { }
     }
@@ -32,6 +33,7 @@ final class JarChannelRuntime {
         PlaybackReport(Object session,Bundle values){this.session=session;this.values=new Bundle(values);}
     }
     private interface PluginHost extends ChannelPlugin.PlayerUiHost, ChannelPlugin.PlaybackHost { }
+
     private static final class PreparedPlugin {
         final ClassLoader loader;
         final Constructor<? extends ChannelPlugin> constructor;
@@ -154,6 +156,11 @@ final class JarChannelRuntime {
                                 });
                             }
                             public boolean reportsVodPlaybackFailures() { return true; }
+                            public boolean prepareVod() {
+                                if (token != generation || !callback.current() || !playingVod()) return false;
+                                callback.prepareVod();
+                                return true;
+                            }
                             public boolean stopVod() {
                                 if (token != generation || !callback.current() || !resumeFromVod()) return false;
                                 callback.stopVod();
@@ -165,6 +172,7 @@ final class JarChannelRuntime {
                             }
                             public void playVod(String url, JSONObject headers, String title, boolean showControlsOnStart) {
                                 if(token!=generation||!callback.current()||view==null) return;
+                                clearPlaybackReport();
                                 vodTitle=title==null?"":title.trim();
                                 showVodControlsOnStart=showControlsOnStart;
                                 playingVod=true;
@@ -197,8 +205,14 @@ final class JarChannelRuntime {
                         plugin=incoming;view=content;
                         blockHostChannelClick=prepared.blockHostChannelClick;
                         // Above media/artwork/browser, below subtitle, HUD and channel menus.
-                        root.addView(content,Math.min(3,root.getChildCount()),new FrameLayout.LayoutParams(-1,-1));
-                        if (incoming instanceof ChannelPlugin.NativePage) hideHostVideo(true);
+                        int browserIndex = root.indexOfChild(root.findViewById(R.id.web_source));
+                        root.addView(content, browserIndex + 1, new FrameLayout.LayoutParams(-1, -1));
+                        if (incoming instanceof ChannelPlugin.NativePage) {
+                            hideHostVideo(true);
+                            // On some legacy windows the new fullscreen view is attached
+                            // before it receives a usable layout pass.
+                            scheduleFullscreenLayout(content);
+                        }
                         callback.ready();
                         if(plugin instanceof ChannelPlugin.NativePage&&context instanceof MainActivity)
                             ((MainActivity)context).scheduleVideoInfoRefresh();
@@ -217,8 +231,12 @@ final class JarChannelRuntime {
     }
 
     private PreparedPlugin preparePlugin(JarChannelSource spec, File jar) throws Exception {
-        if (!OfficialJarRelease.matches(spec.url)) return new PreparedPlugin(context, jar, spec.installed);
-        // The verified release filename contains its digest. A release update gets a new path.
+        // Dalvik has a small per-process LinearAlloc area. Re-entering the same
+        // verified, SHA-pinned channel must not load its DEX classes again. Local
+        // installs can change in place and cannot safely be keyed by filename.
+        boolean pinnedDalvik = Build.VERSION.SDK_INT <= 19 && spec.installed.isEmpty() && spec.sha != null;
+        if (!pinnedDalvik && !OfficialJarRelease.matches(spec.url))
+            return new PreparedPlugin(context, jar, spec.installed);
         String path = jar.getAbsolutePath();
         PreparedPlugin prepared = preparedReleases.get(path);
         if (prepared == null) {
@@ -228,9 +246,32 @@ final class JarChannelRuntime {
         return prepared;
     }
 
+    private void scheduleFullscreenLayout(View content) {
+        int token = generation;
+        main.postDelayed(() -> {
+            if (token == generation) layoutUnmeasuredChild(content);
+        }, 100L);
+    }
+
+    private void layoutUnmeasuredChild(View content) {
+        if (content.getParent() != root || !content.isShown()
+                || content.getWidth() > 0 && content.getHeight() > 0) return;
+        int left = root.getPaddingLeft(), top = root.getPaddingTop();
+        int right = root.getWidth() - root.getPaddingRight();
+        int bottom = root.getHeight() - root.getPaddingBottom();
+        if (right <= left || bottom <= top) return;
+        try {
+            content.measure(View.MeasureSpec.makeMeasureSpec(right - left, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(bottom - top, View.MeasureSpec.EXACTLY));
+            content.layout(left, top, right, bottom);
+        } catch (RuntimeException | LinkageError error) {
+            failNativePage("layout", error);
+        }
+    }
+
     void update(long position,boolean playing) {
         if(callback!=null&&!callback.current()){close();return;}
-        if(plugin!=null)try{plugin.update(position,playing);}catch(Throwable error){xiao.bu.tv.AppLog.w("JarChannel","Plugin update",error);close();}
+        if(plugin!=null)try{plugin.update(position,playing);}catch(Throwable error){failNativePage("update",error);}
     }
     void close() {
         generation++;
@@ -331,6 +372,7 @@ final class JarChannelRuntime {
         hideHostVideo(true);
         view.setVisibility(View.VISIBLE);
         view.requestFocus();
+        if (plugin instanceof ChannelPlugin.NativePage) scheduleFullscreenLayout(view);
         return true;
     }
     private void hideHostVideo(boolean hidden) {
@@ -340,6 +382,9 @@ final class JarChannelRuntime {
         if (hidden) hostVideoVisibility = output.getVisibility();
         hostVideoHidden = hidden;
         output.setVisibility(hidden ? View.INVISIBLE : hostVideoVisibility);
+        // Returning to the plugin replaces the host output to discard the last frame.
+        // Its next VOD session needs a usable layout before it can create a Surface.
+        if (!hidden && playingVod) scheduleFullscreenLayout(output);
     }
     boolean goBackIfPossible(){
         if(visible()&&plugin instanceof ChannelPlugin.NativePage) {

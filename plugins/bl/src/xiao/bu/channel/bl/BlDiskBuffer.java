@@ -10,7 +10,6 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import okhttp3.Response;
@@ -27,7 +26,9 @@ final class BlDiskBuffer {
     private final Context context;
     private final LinkedHashMap<String,Resource> resources = new LinkedHashMap<>(16, .75f, true);
     private final LinkedHashMap<Key,Span> spans = new LinkedHashMap<>(32, .75f, true);
-    private final Semaphore copies = new Semaphore(PENDING);
+    // Each pending write owns its bytes until the disk thread finishes.
+    // Reuse them rather than allocating the entire stream again on Dalvik.
+    private final ArrayBlockingQueue<Write> available = new ArrayBlockingQueue<>(PENDING);
     private final ThreadPoolExecutor writer = new ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS,
             new ArrayBlockingQueue<Runnable>(PENDING), task -> {
                 Thread thread = new Thread(task, "bl-vod-buffer");
@@ -40,7 +41,10 @@ final class BlDiskBuffer {
     private int slots;
     private long retryAt;
 
-    BlDiskBuffer(Context context) { this.context = context; }
+    BlDiskBuffer(Context context) {
+        this.context = context;
+        for (int i = 0; i < PENDING; i++) available.add(new Write());
+    }
     boolean acceptsWrites() { return !unavailable; }
 
     static final class Resource {
@@ -112,35 +116,54 @@ final class BlDiskBuffer {
         }
     }
 
+    private final class Write implements Runnable {
+        private byte[] data;
+        private Resource resource;
+        private long position;
+        private int count;
+
+        @Override public void run() {
+            try { store(resource, position, data, count); }
+            finally { recycle(); }
+        }
+
+        void recycle() {
+            resource = null;
+            if (!unavailable) available.offer(this);
+        }
+    }
+
     void offer(Resource resource, long position, byte[] buffer, int offset, int count) {
-        if (resource == null || position < 0 || count <= 0 || position > resource.length - count) return;
-        for (int i = 0; i < count && !unavailable && copies.tryAcquire();) {
+        if (resource == null || position < 0 || count <= 0 || position > resource.length - count
+                || offset < 0 || offset > buffer.length - count) return;
+        for (int i = 0; i < count && !unavailable;) {
+            Write job = available.poll();
+            if (job == null) return; // Never wait on disk in the playback path.
             int size = Math.min(WRITE_BYTES, count - i);
-            byte[] data = new byte[size];
-            System.arraycopy(buffer, offset + i, data, 0, size);
-            final long at = position + i;
+            if (job.data == null) job.data = new byte[WRITE_BYTES];
+            System.arraycopy(buffer, offset + i, job.data, 0, size);
+            job.resource = resource;
+            job.position = position + i;
+            job.count = size;
             try {
-                writer.execute(() -> {
-                    try { store(resource, at, data); }
-                    finally { copies.release(); }
-                });
+                writer.execute(job);
             } catch (RejectedExecutionException closed) {
-                copies.release();
+                job.recycle();
                 return;
             }
             i += size;
         }
     }
 
-    private synchronized void store(Resource resource, long position, byte[] data) {
+    private synchronized void store(Resource resource, long position, byte[] data, int count) {
         if (unavailable || resources.get(resource.url) != resource) return;
         long started = System.nanoTime();
         try {
             if (!open()) return;
-            for (int copied = 0; copied < data.length;) {
+            for (int copied = 0; copied < count;) {
                 Key key = new Key(resource, position / BLOCK);
                 int within = (int)(position % BLOCK);
-                int size = Math.min(BLOCK - within, data.length - copied);
+                int size = Math.min(BLOCK - within, count - copied);
                 Span span = spans.get(key);
                 if (span == null) {
                     if (directory.getUsableSpace() < RESERVE + BLOCK) {
@@ -200,6 +223,7 @@ final class BlDiskBuffer {
     private void stop() {
         unavailable = true;
         writer.shutdownNow();
+        available.clear();
         spans.clear();
         resources.clear();
         if (file != null) try { file.close(); } catch (IOException ignored) {}

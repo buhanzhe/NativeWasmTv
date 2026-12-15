@@ -182,8 +182,11 @@ final class HlsProxyServer implements Closeable {
     private final HlsStartupPlaylistCache startupPlaylists = new HlsStartupPlaylistCache();
     private final HlsStartupPlaylistCache resolvedPlaylists = new HlsStartupPlaylistCache();
     private final HlsPlaylistAliases playlistAliases = new HlsPlaylistAliases();
-    // One upcoming manifest for a dynamic live gateway. Media bodies are never
-    // prefetched here; the player's next reload joins this same read-only GET.
+    private static final String LEGACY_DASH_PATH = "/legacy-dash/";
+    private final Object legacyDashLock = new Object();
+    private String legacyDashOrigin;
+    private LegacyDashHls.Presentation legacyDash;
+    // One upcoming manifest per proxy. The player's request joins the same GET.
     private final ExecutorService manifestAheadWorker = Executors.newSingleThreadExecutor();
     private volatile String manifestAheadUrl;
     private static final class TimedManifest {
@@ -192,11 +195,24 @@ final class HlsProxyServer implements Closeable {
         TimedManifest(ProxyResponse response) { this.response = response; }
     }
     private FutureTask<TimedManifest> manifestAhead;
+    private String manifestAheadRequestUrl;
+
+    void prefetchStartupManifest(String url) {
+        if (HttpStreamResolver.isExplicitHlsUrl(url) && !knowsHlsPlaylist(url) && !needsSpecialDecrypt(url)
+                && cjsTransformer == null) startManifestAhead(url, true);
+    }
+
     private void startManifestAhead(String url) {
+        startManifestAhead(url, false);
+    }
+
+    private void startManifestAhead(String url, boolean startup) {
         synchronized (resolvedPlaylists) {
-            if (!running || playbackSuspended || !url.equals(manifestAheadUrl) || manifestAhead != null) return;
+            if (!running || playbackSuspended || manifestAhead != null
+                    || !startup && !url.equals(manifestAheadUrl)) return;
             FutureTask<TimedManifest> next = new FutureTask<>(() -> new TimedManifest(fetchNetwork(url)));
             manifestAhead = next;
+            manifestAheadRequestUrl = url;
             try { manifestAheadWorker.execute(next); }
             catch (java.util.concurrent.RejectedExecutionException stopped) { manifestAhead = null; }
         }
@@ -204,7 +220,7 @@ final class HlsProxyServer implements Closeable {
     private ProxyResponse takeManifestAhead(String url) throws IOException {
         FutureTask<TimedManifest> next;
         synchronized (resolvedPlaylists) {
-            if (!url.equals(manifestAheadUrl) || manifestAhead == null) return null;
+            if (manifestAhead == null || !url.equals(manifestAheadRequestUrl)) return null;
             next = manifestAhead;
         }
         try {
@@ -233,19 +249,23 @@ final class HlsProxyServer implements Closeable {
     HlsStartupManifest.Result prepareManifest(String url)throws IOException {
         if(needsSpecialDecrypt(url)||needsCjsTransform(url))return null;
         readingStartupManifest=true;
-        try {return HlsStartupManifest.prepare(new HlsStartupManifest.Transport() {
-            public String playlist(String address)throws IOException {
-                ProxyResponse response=fetch(address);
-                if(isPlaylistBody(response.body))startupPlaylists.put(address,response.body,SystemClock.elapsedRealtime());
-                return new String(response.body,UTF_8);
-            }
-            public String origin(String address)throws IOException {
-                String prefix="http://"+loopbackHost+":"+serverSocket.getLocalPort()+"/proxy/";
-                if(!address.startsWith(prefix))throw new IOException("Unrecognized rewritten HLS resource");
-                try{return decodeProxyToken(address.substring(prefix.length()));}
-                catch(IllegalArgumentException error){throw new IOException(error);}
-            }
-        },url);} finally {readingStartupManifest=false;}
+        try {
+            HlsStartupManifest.Result prepared = HlsStartupManifest.prepare(new HlsStartupManifest.Transport() {
+                public String playlist(String address)throws IOException {
+                    ProxyResponse response=fetch(address);
+                    if(isPlaylistBody(response.body))startupPlaylists.put(address,response.body,SystemClock.elapsedRealtime());
+                    return new String(response.body,UTF_8);
+                }
+                public String origin(String address)throws IOException {
+                    String prefix="http://"+loopbackHost+":"+serverSocket.getLocalPort()+"/proxy/";
+                    if(!address.startsWith(prefix))throw new IOException("Unrecognized rewritten HLS resource");
+                    try{return decodeProxyToken(address.substring(prefix.length()));}
+                    catch(IllegalArgumentException error){throw new IOException(error);}
+                }
+            },url);
+            continuousTsPlaylist = prepared == null ? null : url;
+            return prepared;
+        } finally {readingStartupManifest=false;}
     }
     String playerHlsUrl(String url) {
         systemPlayerStartsAtFirst = Build.VERSION.SDK_INT <= 15;
@@ -256,6 +276,11 @@ final class HlsProxyServer implements Closeable {
         playerHlsUrl(url); // Retain the existing startup/history and metadata policy.
         return "http://"+loopbackHost+":"+serverSocket.getLocalPort()
                 +"/legacy-ts/"+playlistAliases.token(url)+".ts";
+    }
+
+    String legacyDashUrl(String url) {
+        return "http://" + loopbackHost + ":" + serverSocket.getLocalPort()
+                + LEGACY_DASH_PATH + playlistAliases.token(url) + "/master.m3u8";
     }
     boolean canUseDirectHttpHlsUrl(String url) {
         if(catchupStart>=0)return false;
@@ -369,7 +394,11 @@ final class HlsProxyServer implements Closeable {
     private volatile boolean readAheadPaused;
     private volatile boolean continuousTsMode;
     private volatile boolean continuousTsUnsupported;
+    private volatile String continuousTsPlaylist;
     boolean supportsContinuousTs() { return !continuousTsUnsupported; }
+    boolean canStartContinuousTs(String url) {
+        return url != null && url.equals(continuousTsPlaylist) && supportsContinuousTs() && !finiteMedia;
+    }
     void setContinuousTsMode(boolean enabled) { continuousTsMode=enabled; }
     private final int cctvLiveEdgeHoldBackSegments;
     private final int cctvStartupDownloadSegments;
@@ -1115,6 +1144,10 @@ final class HlsProxyServer implements Closeable {
 
             int pathEnd = requestLine.indexOf(' ', 4);
             String path = pathEnd < 0 ? "" : requestLine.substring(4, pathEnd);
+            if (path.startsWith(LEGACY_DASH_PATH)) {
+                writeLegacyDash(path.substring(LEGACY_DASH_PATH.length()), output);
+                return;
+            }
             if(path.startsWith("/legacy-ts/")&&path.endsWith(".ts")) {
                 String token=path.substring("/legacy-ts/".length(),path.length()-3);
                 writeLegacyTs(playlistAliases.resolve(token),output);
@@ -1233,6 +1266,61 @@ final class HlsProxyServer implements Closeable {
             cause = cause.getCause();
         }
         return false;
+    }
+
+    private void writeLegacyDash(String resource, OutputStream output) throws IOException {
+        int slash = resource.indexOf('/');
+        if (slash < 0) throw new IOException("DASH 本地清单路径无效");
+        String origin = playlistAliases.resolve(resource.substring(0, slash));
+        String name = resource.substring(slash + 1);
+        String playlist;
+        synchronized (legacyDashLock) {
+            if (!running || playbackSuspended) throw new java.io.InterruptedIOException("Playback suspended");
+            if (!origin.equals(legacyDashOrigin)) {
+                HttpURLConnection connection = openUpstreamConnection(origin);
+                try {
+                    connection.setConnectTimeout(UPSTREAM_CONNECT_TIMEOUT_MS);
+                    connection.setReadTimeout(UPSTREAM_READ_TIMEOUT_MS);
+                    applyRequestHeaders(connection, origin);
+                    int status = connection.getResponseCode();
+                    if (status != HttpURLConnection.HTTP_OK) throw new IOException("DASH HTTP " + status);
+                    byte[] body = readUpstreamFully(connection.getInputStream(), contentLength(connection),
+                            LegacyDashHls.MAX_MANIFEST_BYTES);
+                    legacyDash = LegacyDashHls.parse(body, connection.getURL().toString(), this::mediaUrl, this::readLegacyDashIndex);
+                    legacyDashOrigin = origin;
+                } finally {
+                    connection.disconnect();
+                }
+            }
+            switch (name) {
+                case "master.m3u8": playlist = legacyDash.master; break;
+                case "video.m3u8": playlist = legacyDash.video; break;
+                case "audio.m3u8": playlist = legacyDash.audio; break;
+                default: playlist = null;
+            }
+        }
+        if (playlist == null) writeError(output, 404, "Not found");
+        else writeOk(output, "application/vnd.apple.mpegurl", playlist.getBytes(UTF_8));
+    }
+
+    private byte[] readLegacyDashIndex(String url, long start, long end) throws IOException {
+        HttpURLConnection connection = openUpstreamConnection(url);
+        try {
+            connection.setConnectTimeout(UPSTREAM_CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(UPSTREAM_READ_TIMEOUT_MS);
+            applyRequestHeaders(connection, url);
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("Range", "bytes=" + start + "-" + end);
+            int status = connection.getResponseCode();
+            String range = connection.getHeaderField("Content-Range");
+            if (status != HttpURLConnection.HTTP_PARTIAL || range == null || !range.startsWith("bytes " + start + "-" + end + "/"))
+                throw new IOException("DASH 分片索引 Range 响应无效");
+            byte[] index = readUpstreamFully(connection.getInputStream(), end - start + 1, LegacyDashHls.MAX_INDEX_BYTES);
+            if (index.length != end - start + 1) throw new IOException("DASH 分片索引不完整");
+            return index;
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private void writeLegacyTs(String origin, final OutputStream output) throws IOException {

@@ -5,9 +5,37 @@ import java.io.IOException;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** Browser-normalized channels; no M3U tokenization or attribute regex on the receiver. */
+/** Reads JSON channel documents and normalized channel lists from the browser. */
 final class JsonChannelPlaylist {
     private static final Pattern STREAM=Pattern.compile("(?i)(?:https?|rtmps?|rtmpt|rtsp|rtp|udp|tvbus|sop|webview)://[^\\s]+");
+    private static final Pattern DOCUMENT_START = Pattern.compile("^\\s*(?:\\[\\s*[\\{\\]]|\\{\\s*[\"}])");
+
+    static boolean isDocument(String text) {
+        if (!DOCUMENT_START.matcher(text).find()) return false;
+        String trimmed = text.trim();
+        return trimmed.endsWith("]") || trimmed.endsWith("}");
+    }
+
+    static ChannelCatalog.Group[] parseDocument(String text, String base) throws IOException {
+        try {
+            JSONTokener tokener = new JSONTokener(text);
+            Object document = tokener.nextValue();
+            JSONArray channels = document instanceof JSONArray ? (JSONArray) document
+                    : document instanceof JSONObject ? ((JSONObject) document).optJSONArray("channels") : null;
+            if (channels == null || tokener.nextClean() != 0) throw new JSONException("Expected channel array");
+            if (channels.length() > 50000) throw new ControlRequestException(400, "频道 JSON 数量无效");
+            for (int i = 0; i < channels.length(); i++) {
+                JSONObject channel = channels.getJSONObject(i);
+                if (!channel.has("urls") && channel.opt("url") instanceof String) {
+                    channel.put("urls", new JSONArray().put(channel.getString("url")));
+                }
+            }
+            return parse(channels, base);
+        } catch (JSONException error) {
+            throw new ControlRequestException(400, "频道 JSON 应为频道数组或包含 channels 数组的对象");
+        }
+    }
+
     static ChannelCatalog.Group[] parse(JSONArray input,String base)throws IOException,JSONException {
         if(input==null||input.length()==0||input.length()>50000)throw new ControlRequestException(400,"频道 JSON 数量无效");
         Map<String,List<Channel>> groups=new LinkedHashMap<>();int totalAddresses=0;

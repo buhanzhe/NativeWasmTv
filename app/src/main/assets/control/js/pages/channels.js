@@ -180,18 +180,11 @@ function addPlaylistSource() {
 }
 
 function addLocalPlaylistSource() {
-    var source = newPlaylistSource("", "");
-    playlistSources.push(source);
-    renderPlaylistSources();
-    choosePlaylistFile(source);
+  choosePlaylistFile(null);
 }
 
 function importBrowserBookmarks() {
-  if (playlistFileBusy || mergeBusy) { toast("请等待当前操作完成", true); return; }
-  var source = newPlaylistSource("浏览器书签", "");
-  playlistSources.push(source);
-  renderPlaylistSources();
-  choosePlaylistFile(source);
+  choosePlaylistFile(null, "浏览器书签");
 }
 
 function openRecommendedSourcePicker() {
@@ -295,7 +288,7 @@ function renderPlaylistSources() {
   if (!playlistSources.length) {
     var empty = document.createElement("p");
     empty.className = "hint";
-    empty.textContent = "暂无来源，添加地址或推荐源。";
+    empty.textContent = "暂无来源，可以添加地址或导入频道文件。";
     list.appendChild(empty);
     updateConfigStats();
     return;
@@ -428,28 +421,33 @@ function updateMergedConfigStatsFromGroups() {
 }
 var playlistFileTarget = null, playlistFileBusy = false;
 
-function choosePlaylistFile(source) {
+function choosePlaylistFile(source, name) {
   if (playlistFileBusy || mergeBusy) { toast("请等待当前操作完成", true); return; }
-  playlistFileTarget = source.id;
+  playlistFileTarget = source ? { id: source.id } : { name: name || "" };
   var picker = document.getElementById("playlistFilePicker");
   picker.value = "";
   picker.click();
 }
 
 function playlistFileSelected(picker) {
-  var file = picker.files && picker.files[0], source = null, id = playlistFileTarget;
+  var file = picker.files && picker.files[0], target = playlistFileTarget, source = null;
   playlistFileTarget = null;
-  if (!file || playlistFileBusy) return;
+  if (!file || !target || playlistFileBusy || mergeBusy) return;
+  var adding = !target.id;
   // Polling may have replaced source objects while the system picker was open.
-  for (var i = 0; i < playlistSources.length; i++)
-    if (playlistSources[i].id === id) { source = playlistSources[i]; break; }
-  if (!source) { toast("该频道源已移除，请重新选择", true); return; }
+  if (!adding) {
+    for (var i = 0; i < playlistSources.length; i++)
+      if (playlistSources[i].id === target.id) { source = playlistSources[i]; break; }
+    if (!source) { toast("该频道源已移除，请重新选择", true); return; }
+  }
   if (!file.size) { toast("所选文件为空，请重新选择", true); return; }
   if (file.size > 64 * 1024 * 1024) { toast("频道文件不能超过 64 MB", true); return; }
+  if (adding) source = newPlaylistSource(target.name, "");
   playlistFileBusy = true;
   var request = null, reader = null, finished = false, timer;
   function status(text) {
-    source._status = text; source._kind = "loading"; renderPlaylistSources();
+    if (adding) setMergeUi("正在导入频道文件", text, "working");
+    else setSourceState(source, text, "loading");
   }
   function complete(error, data) {
     if (finished) return;
@@ -467,6 +465,14 @@ function playlistFileSelected(picker) {
         ? "已缓存 " + data.bookmarkCount + " 个书签，等待刷新"
         : "文件已就绪，等待手机合并";
       source._kind = "good";
+      if (adding) {
+        source._editing = false;
+        playlistSources.push(source);
+      }
+    }
+    if (adding) {
+      if (error) setMergeUi("导入未完成", error, "bad");
+      else document.getElementById("mergePanel").hidden = true;
     }
     renderPlaylistSources();
     saveChannelDraft();
@@ -551,7 +557,7 @@ function ku9JsFileSelected(picker) {
   status.textContent = "正在读取 " + file.name;
   function complete(message, bad) {
     button.disabled = false;
-    button.textContent = "选择文件";
+    button.textContent = "选择 JS";
     status.textContent = message;
     toast(message, bad);
   }
@@ -659,7 +665,7 @@ function playlistFormatError(source, line, value, reason) {
 }
 
 function isDirectLiveSource(value) {
-  return /^(rtp|udp|rtsp|rtmps?|rtmpt):\/\//i.test(value);
+  return /^(rtp|udp|rtsp|rtmps?|rtmpt|tvbus):\/\//i.test(value);
 }
 
 function playlistAddressProblem(value, sourceLocation) {
@@ -672,6 +678,10 @@ function playlistAddressProblem(value, sourceLocation) {
   if (/[\s<>"\\^`{}|]/.test(text)) return "网址包含空格或非法字符，请使用编码后的完整网址";
   if (/%(?![0-9a-f]{2})/i.test(text)) return "百分号后需要两位十六进制编码，例如空格应写为 %20";
   if (text.indexOf("#") !== text.lastIndexOf("#")) return "网址中包含重复的 # 分隔符";
+  if (/^tvbus:\/\//i.test(text)) {
+    // TVBus carries an opaque, case-sensitive Base58 token in place of a hostname.
+    return /^[1-9A-HJ-NP-Za-km-z]{1,4096}$/.test(text.slice(8)) ? "" : "TVBus 频道编码无效";
+  }
   if (/^webview:\/\//i.test(text) && !sourceLocation) text = text.replace(/^webview:\/\//i, "");
   var absolute = /^(https?|rtmps?|rtmpt|rtsp|rtp|udp|tvbus|sop):\/\/([^/?#]+)/i.exec(text);
   if (absolute) {
@@ -764,9 +774,13 @@ function requestPlaylistText(source, done, browserFirst, sharedDeadline) {
       + "\n" + source.location + "\n");
     return;
   }
-  // A TXT playlist served at an HTML URL often has no CORS permission.
-  // Read it through the TV first and keep the phone route as a fallback.
-  if (browserFirst === true && /\.html?$/i.test(source.location.split(/[?#]/, 1)[0]))
+  // A loopback playlist belongs to the receiver. On the phone the same
+  // address points to a different service or can return an empty response.
+  if (/^https?:\/\/(?:localhost\.?|127(?:\.[0-9]{1,3}){3}|\[(?:::1|0:0:0:0:0:0:0:1)\])(?=[:/?#]|$)/i.test(source.location))
+    browserFirst = "deviceOnly";
+  // HTML hosts may omit CORS, and live JSON descriptors may reference child lists.
+  // Read them through the TV first and keep the phone route as a fallback.
+  if (browserFirst === true && /\.(?:html?|json)$/i.test(source.location.split(/[?#]/, 1)[0]))
     browserFirst = false;
   if (browserFirst === true && /^https?:\/\//i.test(source.location)) {
     var phone = new XMLHttpRequest(), phoneDone = false, end = Date.now() + 25000;
@@ -940,11 +954,47 @@ function playlistCatchupText(attributes) {
   return text;
 }
 
+function parsePlaylistJson(text, source) {
+  if (!/^\s*(?:\[\s*(?:\{|\])|\{\s*(?:"|\}))/.test(text) || !/[\]}]\s*$/.test(text)) return null;
+  var parsed;
+  try { parsed = JSON.parse(text); }
+  catch (error) { throw playlistFormatError(source, 0, "频道 JSON", "文件中的 JSON 格式无效"); }
+  var channels = Array.isArray(parsed) && parsed.some(function (row) {
+    return row && Array.isArray(row.urls) && typeof row.urls[0] === "string";
+  }) ? parsed : parsed && parsed.channels;
+  if (!Array.isArray(channels) || !channels.length || channels.length > 50000) {
+    throw playlistFormatError(source, 0, "频道 JSON", "请填写频道数组，或提供包含 channels 数组的对象");
+  }
+  var entries = [];
+  for (var i = 0; i < channels.length; i++) {
+    var row = channels[i] || {}, name = String(row.name || "").trim(),
+      group = String(row.group || "在线频道").trim() || "在线频道",
+      urls = row.urls === undefined && typeof row.url === "string" ? [row.url] : row.urls;
+    if (!name || name.length > 512 || group.length > 512 || !Array.isArray(urls)
+        || !urls.length || urls.length > 10000 || entries.length + urls.length > 100000) {
+      throw playlistFormatError(source, 0, "第 " + (i + 1) + " 个频道", "频道名称或播放地址无效");
+    }
+    var subtitleUrls = Array.isArray(row.subtitleUrls) ? row.subtitleUrls.slice(0, 16).map(function (value) {
+      return playlistStreamUrl(value, source.location);
+    }).filter(function (url) { return /^https?:\/\//i.test(url); }) : [];
+    for (var u = 0; u < urls.length; u++) {
+      var address = typeof urls[u] === "string" ? urls[u].trim() : "",
+        problem = playlistAddressProblem(address, false);
+      if (problem || address.length > 16384 || !/^(?:https?|rtmps?|rtmpt|rtsp|rtp|udp|tvbus|sop|webview|file):\/\//i.test(address)) {
+        throw playlistFormatError(source, 0, address, problem || "频道 JSON 需要完整的播放地址");
+      }
+      entries.push({name:name, group:group, url:playlistStreamUrl(address, source.location),
+        epgId:String(row.epgId || ""), logoUrl:String(row.logoUrl || ""), radio:row.radio === true,
+        subtitleUrls:subtitleUrls, catchup:playlistCatchupAttributes("", (row.catchups || [])[u], source.location)});
+    }
+  }
+  return { entries: entries, epg: "", warningCount: 0, firstWarning: "" };
+}
+
 function parsePlaylistOnPhone(text, source) {
-  var lines = String(text || "")
-      .replace(/^\uFEFF/, "")
-      .replace(/\r/g, "")
-      .split("\n"),
+  var content = String(text || "").replace(/^\uFEFF/, ""), structured = parsePlaylistJson(content, source);
+  if (structured) return structured;
+  var lines = content.replace(/\r/g, "").split("\n"),
     group = "在线频道",
     pending = null,
     entries = [],
@@ -1048,6 +1098,7 @@ function canonicalPlaylistText(value) {
 
 function canonicalPlaylistUrl(value) {
   var text = String(value || "").trim();
+  if (/^tvbus:\/\//i.test(text)) return "tvbus://" + text.slice(8);
   if (isLocalMediaUrl(text)) return "file:" + text.substring(5).replace(/ /g, "%20");
   var webPage = /^webview:\/\//i.test(text);
   if (webPage) text = text.slice("webview://".length);
@@ -1178,6 +1229,11 @@ function mergeAndPushPlaylistSources() {
     toast(error.message, true);
     return;
   }
+  var sourceConfig = channelSourceSnapshot(cleaned);
+  var previousSources = JSON.parse(channelBaseSources || "[]");
+  var removedSource = previousSources.some(function (previous) {
+    return !cleaned.some(function (source) { return source.id === previous.id; });
+  });
   var enabled = [];
   for (var i = 0; i < cleaned.length; i++) if (cleaned[i].enabled) enabled.push(cleaned[i]);
   if (!enabled.length) {
@@ -1191,7 +1247,7 @@ function mergeAndPushPlaylistSources() {
       document.getElementById("mergeButton").disabled = false;
       if(error){setMergeUi("刷新失败", error.message, "");toast(error.message,true);renderPlaylistSources();return;}
       playlistSources=cleaned;
-      channelBaseSources=channelSourceSnapshot(cleaned);
+      channelBaseSources=sourceConfig;
       saveChannelDraft();renderPlaylistSources();
       setMergeUi("频道列表已刷新", "已移除停用或删除的频道来源", "done");
       toast(cleaned.length?"已停用频道来源":"已删除全部自建频道来源");
@@ -1229,17 +1285,18 @@ function mergeAndPushPlaylistSources() {
       sourcePlaylists.push(item);
     }
     var merged = mergePhoneEntries(results);
-    if (!merged.channels.length) {
+    if (!merged.channels.length && !removedSource) {
       finish(new Error("没有可刷新的频道，已保留电视频道列表" + (firstWarning ? "\n" + firstWarning : "")));
       return;
     }
     var built = buildMergedM3u(merged);
-    var summary = built.groupCount + " 个分组 · " + built.channelCount + " 个频道";
+    var summary = built.channelCount ? built.groupCount + " 个分组 · " + built.channelCount + " 个频道"
+      : "保存频道来源变更";
     if (failures.length) summary += " · 跳过 " + failures.length + " 个失败来源";
     setMergeUi("正在刷新电视", summary, "working");
     submitPlaylistMerge(
       {
-        sources: cleaned,
+        sources: JSON.parse(sourceConfig),
         sourcePlaylists: sourcePlaylists,
         playlist: structured?"#EXTM3U\n":built.text,
         async: structured,
@@ -1257,7 +1314,8 @@ function mergeAndPushPlaylistSources() {
           renderPlaylistSources();
           return;
         }
-        channelBaseSources = channelSourceSnapshot(cleaned);
+        channelBaseSources = sourceConfig;
+        saveChannelDraft();
         function completed() {
           var detail = response.message || "电视频道列表已刷新";
           if (failures.length) detail += "；" + failures.length + " 个来源待重试";

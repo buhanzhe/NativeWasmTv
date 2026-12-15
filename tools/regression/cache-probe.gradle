@@ -1,0 +1,12 @@
+// Run the isolated Channel UI tests without unrelated browser-core test dependencies.
+allprojects { project ->
+    project.afterEvaluate {
+        if (project.path == ':app') {
+            if (project.findProperty('applicationIdOverride') != 'xiao.bu.tv.cacheprobe' ||
+                    project.findProperty('testRunner') != 'xiao.bu.tv.ChannelUiInstrumentation') {
+                throw new GradleException('Use the isolated cacheprobe build described in tools/regression/README.md')
+            }
+            project.android.sourceSets.androidTest.java.setIncludes(['xiao/bu/tv/ChannelUiInstrumentation.java'] as Set)
+        }
+    }
+}

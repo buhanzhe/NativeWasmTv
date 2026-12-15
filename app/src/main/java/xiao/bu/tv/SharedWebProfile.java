@@ -13,6 +13,7 @@ import org.json.*;
 /** Main-process profile owner. WebView processes exchange bounded snapshots, not files. */
 final class SharedWebProfile {
     private static final Map<String,String> leases=new HashMap<>();
+    private static final String WEBVIEW_STORAGE = "webview-storage:";
     static String origin(String value){HttpUrl u=HttpUrl.parse(value==null?"":value);return u==null?"":u.scheme()+"://"+u.host()+":"+u.port();}
     static Bundle rpc(Context context,String action,Bundle args){
         Bundle reply=context.getContentResolver().call(Uri.parse("content://"+context.getPackageName()+".webresources"),"profile_"+action,null,args);
@@ -24,6 +25,9 @@ final class SharedWebProfile {
         try{return rpc(c,"ua",args).getString("ua",proposed);}catch(RuntimeException error){return proposed;}
     }
     static void beginLite(Context c,String page){Bundle args=new Bundle();args.putString("url",page);rpc(c,"lite",args);}
+    static void invalidateWebViewStorage(Context context) {
+        rpc(context, "invalidateWebViewStorage", new Bundle());
+    }
     static String signature(Context c,String page){Bundle args=new Bundle();args.putString("url",page);try{return rpc(c,"signature",args).getString("signature","");}catch(RuntimeException error){return "";}}
     static void pack(Bundle target,String key,String value)throws IOException{
         byte[] bytes=value.getBytes("UTF-8");boolean compressed=bytes.length>8192;
@@ -40,10 +44,24 @@ final class SharedWebProfile {
     private static String cookieUrl(HttpUrl page,Cookie c){return new HttpUrl.Builder().scheme(c.secure()?"https":page.scheme()).host(c.hostOnly()?c.domain():page.host()).encodedPath(c.path()).build().toString();}
     private static String identity(Cookie c){return c.name()+"\n"+c.domain()+"\n"+c.path();}
     private static String deletion(Cookie c){StringBuilder value=new StringBuilder(c.name()+"=; Max-Age=0; Path="+c.path());if(!c.hostOnly())value.append("; Domain=").append(c.domain());if(c.secure())value.append("; Secure");if(c.httpOnly())value.append("; HttpOnly");return value.toString();}
+    private static String digest(String value) throws Exception {
+        byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes("UTF-8"));
+        return android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP);
+    }
     /** Called only by the unexported provider in the owning application process. */
     static synchronized Bundle handle(Context c,String action,Bundle args){
-        Bundle reply=new Bundle();HttpUrl page=HttpUrl.parse(args==null?"":args.getString("url",""));if(page==null)return reply;
-        String origin=origin(page.toString());SharedPreferences metadata=c.getSharedPreferences("shared-web-profile",0);
+        Bundle reply = new Bundle();
+        SharedPreferences metadata = c.getSharedPreferences("shared-web-profile", 0);
+        if ("invalidateWebViewStorage".equals(action)) {
+            SharedPreferences.Editor edit = metadata.edit();
+            for (String key : metadata.getAll().keySet()) {
+                if (key.startsWith(WEBVIEW_STORAGE)) edit.remove(key);
+            }
+            edit.apply();
+            return reply;
+        }
+        HttpUrl page=HttpUrl.parse(args==null?"":args.getString("url",""));if(page==null)return reply;
+        String origin=origin(page.toString());
         LiteCookies.PROFILE.initialize(c);
         try{
             if(action.equals("ua")){
@@ -73,13 +91,24 @@ final class SharedWebProfile {
                 JSONArray old=new JSONArray(metadata.getString("sent:"+page.host(),"[]"));
                 for(int i=0;i<old.length();i++){JSONArray row=old.optJSONArray(i);if(row==null)continue;HttpUrl previous=HttpUrl.parse(row.optString(0));Cookie cookie=previous==null?null:Cookie.parse(previous,row.optString(1));if(cookie!=null&&!present.contains(identity(cookie)))rows.put(new JSONArray().put(previous.toString()).put(deletion(cookie)));}
                 metadata.edit().putString("sent:"+page.host(),current.toString()).apply();
-                SharedPreferences storage=c.getSharedPreferences("lite-storage",0);JSONObject state=new JSONObject().put("cookies",rows).put("storageKnown",storage.contains(origin)||metadata.getBoolean("known:"+origin,false)).put("storage",new JSONObject(storage.getString(origin,"{}")));
+                SharedPreferences storage = c.getSharedPreferences("lite-storage", 0);
+                String values = storage.getString(origin, "{}");
+                // A system WebView already persists its own localStorage. Restore
+                // only when the shared snapshot differs, including a Lite clear.
+                boolean restoreStorage = (storage.contains(origin) || metadata.getBoolean("known:" + origin, false))
+                        && !metadata.getString(WEBVIEW_STORAGE + origin, "").equals(digest(values));
+                JSONObject state = new JSONObject().put("cookies", rows).put("restoreStorage", restoreStorage);
+                if (restoreStorage) state.put("storage", new JSONObject(values));
                 pack(reply,"state",state.toString());reply.putBoolean("ok",true);return reply;
             }
             if(!args.getString("lease","").equals(leases.get(origin)))return reply;
             if(action.equals("capture")){
                 JSONObject state=new JSONObject(unpack(args,"state"));JSONObject storage=state.optJSONObject("storage");
-                if(storage!=null){String result=LiteWebStorage.replace(c,origin,storage);if(!"null".equals(result))return reply;metadata.edit().putBoolean("known:"+origin,true).apply();}
+                if (storage != null) {
+                    if (!"null".equals(LiteWebStorage.replace(c, origin, storage))) return reply;
+                    metadata.edit().putBoolean("known:" + origin, true)
+                            .putString(WEBVIEW_STORAGE + origin, digest(storage.toString())).apply();
+                }
                 JSONArray writes=state.optJSONArray("writes");if(writes!=null)for(int i=0;i<Math.min(64,writes.length());i++){Cookie cookie=Cookie.parse(page,writes.optString(i));if(cookie!=null&&!cookie.httpOnly())LiteCookies.PROFILE.saveFromResponse(page,Collections.singletonList(cookie));}
                 LiteCookies.PROFILE.observe(page,args.getString("cookies",""),state.optString("visible",""));
                 reply.putBoolean("ok",true);return reply;

@@ -182,10 +182,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect browser build authorization.' }
 } finally { Pop-Location }
 $capabilities = Get-Content -LiteralPath (Join-Path $repoRoot 'app/build/outputs/build-capabilities.json') -Raw | ConvertFrom-Json
-$gradleTasks += @(':app:assembleArm32Release', ':app:assembleArm64Release', ':app:assembleX86Release')
-if ($capabilities.browserEnabled) {
-    $gradleTasks += @(':app:assembleNtvBroRelease', ':app:assembleNtvBro64Release', ':app:assembleNtvFullRelease')
-} else { Write-Host "Skipping bro/full: $($capabilities.reason)" }
+$gradleTasks += ':app:compactReleaseApks'
+if (-not $capabilities.browserEnabled) { Write-Host "Skipping bro/full: $($capabilities.reason)" }
 $gradleTasks += '--no-daemon'
 
 Push-Location $repoRoot
@@ -202,42 +200,36 @@ $artifacts = @(
         Name = 'ntv_bro.apk'
         Flavor = 'ntvBro'
         CopyAs = 'nTv-bro-v7a-电视盒子专用-含轻量内核-v{0}.apk'
-        Source = Join-Path $repoRoot 'app\build\outputs\apk\ntvBro\release\app-ntvBro-release.apk'
         ExpectedAbi = 'armeabi-v7a'
     },
     [pscustomobject]@{
         Name = 'ntv_bro64.apk'
         Flavor = 'ntvBro64'
         CopyAs = 'nTv-bro-v8a-含轻量内核-v{0}.apk'
-        Source = Join-Path $repoRoot 'app/build/outputs/apk/ntvBro64/release/app-ntvBro64-release.apk'
         ExpectedAbi = 'arm64-v8a'
     },
     [pscustomobject]@{
         Name = 'ntv_full.apk'
         Flavor = 'ntvFull'
         CopyAs = 'nTv-全量-全架构全内核-v{0}.apk'
-        Source = Join-Path $repoRoot 'app/build/outputs/apk/ntvFull/release/app-ntvFull-release.apk'
         ExpectedAbi = @('armeabi-v7a', 'arm64-v8a', 'x86')
     },
     [pscustomobject]@{
         Name = 'nTv.apk'
         Flavor = 'arm32'
         CopyAs = 'nTv-v7a-电视盒子专用-v{0}.apk'
-        Source = Join-Path $repoRoot 'app\build\outputs\apk\arm32\release\app-arm32-release.apk'
         ExpectedAbi = 'armeabi-v7a'
     },
     [pscustomobject]@{
         Name = 'nTv64.apk'
         Flavor = 'arm64'
         CopyAs = 'nTv-v8a-手机或高版本设备-v{0}.apk'
-        Source = Join-Path $repoRoot 'app\build\outputs\apk\arm64\release\app-arm64-release.apk'
         ExpectedAbi = 'arm64-v8a'
     },
     [pscustomobject]@{
         Name = 'nTvX86.apk'
         Flavor = 'x86'
         CopyAs = 'nTv-x86-模拟器专用-v{0}.apk'
-        Source = Join-Path $repoRoot 'app\build\outputs\apk\x86\release\app-x86-release.apk'
         ExpectedAbi = 'x86'
     }
 )
@@ -245,8 +237,9 @@ $artifacts = @(
 if (-not $capabilities.browserEnabled) { $artifacts = @($artifacts | Where-Object { $_.Flavor -notin @('ntvBro', 'ntvBro64', 'ntvFull') }) }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $results = foreach ($artifact in $artifacts) {
-    if (-not (Test-Path -LiteralPath $artifact.Source)) {
-        throw "Expected APK was not generated: $($artifact.Source)"
+    $source = Join-Path $repoRoot "app/build/outputs/compact-apk/app-$($artifact.Flavor)-release.apk"
+    if (-not (Test-Path -LiteralPath $source)) {
+        throw "Expected APK was not generated: $source"
     }
     $mappingSource = Join-Path $repoRoot "app/build/outputs/mapping/$($artifact.Flavor)Release/mapping.txt"
     if (-not (Test-Path -LiteralPath $mappingSource -PathType Leaf) -or
@@ -254,11 +247,11 @@ $results = foreach ($artifact in $artifacts) {
         throw "R8 mapping is missing or empty: $mappingSource"
     }
     # Validate an ABI entry point that must retain its name even in an obfuscated APK.
-    $archive = [System.IO.Compression.ZipFile]::OpenRead($artifact.Source)
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($source)
     try {
         $isBrowser = $artifact.Flavor -in @('ntvBro', 'ntvBro64', 'ntvFull')
         $hasLiteAssets = $null -ne $archive.GetEntry('assets/browser.js')
-        if ($hasLiteAssets -ne $isBrowser) { throw "Unexpected browser assets: $($artifact.Source)" }
+        if ($hasLiteAssets -ne $isBrowser) { throw "Unexpected browser assets: $source" }
         foreach ($abi in @($artifact.ExpectedAbi)) {
             foreach ($library in @('libijkffmpeg.so', 'libijkplayer.so', 'libijksdl.so', 'libntvquickjs.so', 'libntvtls.so')) {
                 if ($null -eq $archive.GetEntry("lib/$abi/$library")) { throw "Missing $abi/$library" }
@@ -276,11 +269,11 @@ $results = foreach ($artifact in $artifacts) {
             try { $dex = $reader.ReadToEnd() } finally { $reader.Dispose() }
             if ($dex.Contains('Lxiao/bu/tv/NativeQuickJs;')) { $nativeBridge = $true }
         }
-        if (-not $nativeBridge) { throw "Release APK is missing its JNI bridge: $($artifact.Source)" }
+        if (-not $nativeBridge) { throw "Release APK is missing its JNI bridge: $source" }
 
     } finally { $archive.Dispose() }
     $destination = Join-Path $OutputDirectory $artifact.Name
-    Copy-Item -LiteralPath $artifact.Source -Destination $destination -Force
+    Copy-Item -LiteralPath $source -Destination $destination -Force
     # NTFS overwrites preserve an older filename's casing. GitHub asset URLs are
     # case-sensitive, so also normalize the actual directory entry after copying.
     Rename-Item -LiteralPath $destination -NewName $artifact.Name -ErrorAction Stop
@@ -294,7 +287,7 @@ $results = foreach ($artifact in $artifacts) {
     }
 
     # Windows aapt cannot read Unicode APK names; inspect the source we just copied.
-    $badgingOutput = @(& $aapt dump badging $artifact.Source)
+    $badgingOutput = @(& $aapt dump badging $source)
     $badgingExitCode = $LASTEXITCODE
     $badging = $badgingOutput | Select-Object -First 1
     if ($badgingExitCode -ne 0 -or -not $badging) {

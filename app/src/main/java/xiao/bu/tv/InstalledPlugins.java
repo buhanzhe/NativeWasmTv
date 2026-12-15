@@ -17,6 +17,7 @@ final class InstalledPlugins {
     private static final String PYTHON_ENTRY = "xiao.bu.python.RuntimePlugin";
     private static PythonPlugin python;
     private static String pythonDigest;
+    private static File pythonArchive;
 
     static File installed(Context context, String id) throws IOException {
         entryFor(id);
@@ -44,9 +45,9 @@ final class InstalledPlugins {
                     || (id.isEmpty() ? !name.startsWith("xiao.bu.channel.") : !entryFor(id).equals(name)))
                 throw new IOException("插件类型或 Android 版本不兼容");
             if (py && (info.optJSONArray("abis") == null
-                    || !info.getJSONArray("abis").toString().contains("\"" + BuildConfig.CJS_PLUGIN_ABI + "\"")
+                    || !info.getJSONArray("abis").toString().contains("\"" + pythonAbi() + "\"")
                     || zip.getEntry("runtime/lib/libntvpython.so") == null))
-                throw new IOException("Python 插件不支持当前架构 " + BuildConfig.CJS_PLUGIN_ABI);
+                throw new IOException("Python 插件不支持当前架构 " + pythonAbi());
             return info;
         }
     }
@@ -73,19 +74,25 @@ final class InstalledPlugins {
     }
 
     private static synchronized PythonPlugin pythonRuntime(Context context) throws Exception {
-        String sha = digest(context, "python");
         if (python != null) {
-            if (!sha.equals(pythonDigest)) throw new IOException("请重启 nTv 以启用新 Python 插件");
+            if (!digest(context, "python").equals(pythonDigest))
+                throw new IOException("请重启 nTv 以启用新 Python 插件");
+            PythonRuntimeRelease.refresh(context, pythonArchive);
             return python;
         }
-        File archive = installed(context, "python");
-        if (archive == null) throw new IOException("Python 运行时尚未安装");
-        metadata(archive, "python");
+        File archive = PythonRuntimeRelease.prepare(context);
         PythonPlugin runtime = loader(context, archive).loadClass(PYTHON_ENTRY)
                 .asSubclass(PythonPlugin.class).getConstructor().newInstance();
         runtime.initialize(context.getApplicationContext(), archive);
-        pythonDigest = sha;
+        pythonDigest = archive.getName().substring(0, 64);
+        pythonArchive = archive;
+        PythonRuntimeRelease.activate(context, pythonDigest);
+        PythonRuntimeRelease.refresh(context, archive);
         return python = runtime;
+    }
+
+    static String pythonAbi() {
+        return "universal".equals(BuildConfig.CJS_PLUGIN_ABI) ? Build.CPU_ABI : BuildConfig.CJS_PLUGIN_ABI;
     }
 
     private static String entryFor(String id) throws IOException {
@@ -107,7 +114,7 @@ final class InstalledPlugins {
         return context.getSharedPreferences("installed-plugins", 0).getString(id, "");
     }
 
-    private static File directory(Context context) throws IOException {
+    static File directory(Context context) throws IOException {
         File directory = new File(context.getFilesDir(), "installed-plugins");
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
             throw new IOException("无法创建插件目录");

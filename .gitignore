@@ -36,7 +36,9 @@ scripts/*
 !/docs/building.md
 !/docs/building.en.md
 /tests/*
+!/tests/ui-performance.test.py
 !/tests/guangdian-legacy-hls.test.py
+!/tests/ijk-stream-metrics.test.py
 !/tests/lite-worker-budget.test.py
 !/tests/lite-fetch-streams.test.py
 !/tests/lite-media-reactivity.test.js
@@ -56,6 +58,7 @@ scripts/*
 !/tests/hls-variant-handoff.test.py
 !/tests/direct-hls-startup.test.py
 !/tests/player-release-gate.test.py
+!/tests/playback-device-status.test.py
 !/tests/hls-startup-cache.test.py
 !/tests/channel-source-failure.test.py
 !/tests/system-playback-error.test.py

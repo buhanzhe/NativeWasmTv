@@ -40,6 +40,10 @@ class StartupCheck {
  static class AppLog {static void w(String t,String m){}}
  String decodeMode="auto",directHttpMediaUrl="";static String TAG="test",DECODE_MODE_HARDWARE="hardware";
  int missingCodecSoftwareRetryRequestId=-1,softwareAttempts;
+ boolean kitKatUhd;
+ static final String KITKAT_UHD_UNAVAILABLE="4K unavailable";
+ boolean kitKatUhdPlayback(){return kitKatUhd;}
+ void stopForDecodeLimit(String reason){message=reason;player=null;}
  void updateLoadingStatus(String text){}void startIjkPlayer(Channel c,String url,boolean software,boolean direct)throws IOException{softwareAttempts++;player=new IjkMediaPlayer();}
  RETRY
  WATCH
@@ -70,9 +74,15 @@ class StartupCheck {
   check(soft.softwareAttempts==1&&soft.failures==0,"Only one software fallback; old callback ignored");
   soft=new StartupCheck();soft.decodeMode="hardware";soft.retryMissingVideoCodec((IjkMediaPlayer)soft.player,soft.activePlayerChannel,"http://stream",1);
   check(soft.softwareAttempts==0&&soft.failures==1&&soft.message.contains("H.265"),"Explicit hardware fails clearly");
+  soft=new StartupCheck();soft.kitKatUhd=true;soft.retryMissingVideoCodec((IjkMediaPlayer)soft.player,soft.activePlayerChannel,"http://stream",1);
+  check(soft.softwareAttempts==0&&soft.player==null&&soft.message.equals(KITKAT_UHD_UNAVAILABLE),"KitKat UHD does not fall back to software");
   Clock.now=0;StartupCheck c=new StartupCheck();c.armPlayerStartupWatchdog(c.player,1);c.tick(24999);check(c.failures==0,"Not timed out early");c.tick(25000);check(c.failures==1&&c.message.contains("准备超时"),"Prepare bounded at 25s");
   Clock.now=0;c=new StartupCheck();c.prepared=true;c.armPlayerStartupWatchdog(c.player,1);c.tick(25000);check(c.failures==1&&c.message.contains("无法解码"),"Prepared audio clock cannot hide black video");
   Clock.now=0;c=new StartupCheck();c.prepared=true;c.videoRenderingStarted=true;c.armPlayerStartupWatchdog(c.player,1);c.tick(25000);check(c.failures==0,"Healthy video is preserved");
+  Clock.now=0;c=new StartupCheck();c.prepared=true;c.kitKatUhd=true;c.armPlayerStartupWatchdog(c.player,1);c.tick(25000);
+  check(c.player==null&&c.failures==0&&c.message.equals(KITKAT_UHD_UNAVAILABLE),"KitKat UHD startup ends without a decoder retry");
+  Clock.now=0;c=new StartupCheck();c.prepared=true;c.kitKatUhd=true;c.videoRenderingStarted=true;c.armPlayerStartupWatchdog(c.player,1);c.tick(25000);
+  check(c.player!=null&&c.message==null,"Working KitKat UHD is preserved");
   Clock.now=0;c=new StartupCheck();c.prepared=true;c.audioOnlyPlayback=true;c.armPlayerStartupWatchdog(c.player,1);c.tick(25000);check(c.failures==0,"Real radio is preserved");
   Clock.now=0;c=new StartupCheck();c.player=new AndroidMediaPlayer();c.activePlayerChannel.count=2;c.proxy.failure=new IOException("Upstream HTTP 404");c.armPlayerStartupWatchdog(c.player,1);c.tick(500);check(c.fallbacks==1&&c.failures==0,"Missing HTTP source does not wait for firmware onError or 25s timeout");
   Clock.now=0;c=new StartupCheck();c.player=new AndroidMediaPlayer();c.activePlayerChannel.count=2;c.proxy.failure=new IOException("Upstream HTTP 404");c.armPlayerStartupWatchdog(c.player,1);c.playRequestId=2;c.tick(500);check(c.fallbacks==0,"Old HTTP source cannot switch a newer channel");

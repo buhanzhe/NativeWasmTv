@@ -233,8 +233,9 @@ final class LegacyWebSession {
         int id=++sequence;results.put(id,error->done.run());Bundle args=new Bundle();args.putInt("id",id);send("profileFlush",args);
         handler.postDelayed(()->{WebSourceView.MediaControlResult pending=results.remove(id);if(pending!=null)pending.complete(null);},500);
     }
-    void clearCache(WebSourceView.MediaControlResult callback) {
-        int id=++sequence;results.put(id,callback);Bundle data=new Bundle();data.putInt("id",id);send("cache",data);
+    void clearCache(boolean resourcesOnly, WebSourceView.MediaControlResult callback) {
+        int id=++sequence;results.put(id,callback);Bundle data=new Bundle();data.putInt("id",id);
+        data.putBoolean("resourcesOnly", resourcesOnly);send("cache",data);
         handler.postDelayed(()->{WebSourceView.MediaControlResult pending=results.remove(id);if(pending!=null)pending.complete("网页缓存清理超时");},5000L);
     }
     void configure(Bundle value) { configuration = value; send("configuration", value); }

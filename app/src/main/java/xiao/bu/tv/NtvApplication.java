@@ -5,6 +5,7 @@ import java.io.FileReader;
 import java.io.IOException;
 
 public final class NtvApplication extends Application {
+    static final long STARTED_AT = System.currentTimeMillis();
     private int startedActivities;
     boolean hasVisibleActivities() { return startedActivities > 0; }
     private void notifyVisibility() {
@@ -35,6 +36,7 @@ public final class NtvApplication extends Application {
         LiteEngine.installHostPolicy(new WebSiteCompatibility());
         // Do not load a second crash SDK/ANR watchdog in :crash_watchdog.
         if (isMainProcess()) {
+            FullscreenPolicy.warm(this);
             AppLog.initialize(this);
             registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
                 public void onActivityStarted(android.app.Activity activity) { startedActivities++; notifyVisibility(); }

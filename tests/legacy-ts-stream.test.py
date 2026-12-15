@@ -42,6 +42,9 @@ class Check {
   Source brokenFirst=new Source(){public boolean streamFirstSegment(String url,OutputStream out)throws IOException{out.write(71);throw new EOFException("partial first PES");}};
   bytes=new ByteArrayOutputStream();try{LegacyTsStream.pipe(brokenFirst,"http://fixture/live.m3u8",bytes);throw new AssertionError();}catch(EOFException expected){ok(bytes.size()==1,"partial first segment is never retried into an existing decoder stream");}
   ok(ContinuousTsPolicy.defaultEnabled(1)&&!ContinuousTsPolicy.defaultEnabled(0)&&!ContinuousTsPolicy.defaultEnabled(4),"single-core default only");
+  ok(ContinuousTsPolicy.supportsApi(15)&&ContinuousTsPolicy.supportsApi(19)
+     &&ContinuousTsPolicy.supportsApi(23)&&!ContinuousTsPolicy.supportsApi(24)
+     &&!ContinuousTsPolicy.supportsApi(25),"Android 7 and later keep native HLS");
   s=new Source();s.active=false;LegacyTsStream.pipe(s,"http://fixture/live.m3u8",new ByteArrayOutputStream());
   ok(s.reloads==0&&s.reads.isEmpty(),"retired stream performs no network work");
   System.out.println("Continuous TS live windows, cancellation, corruption and device routing OK");

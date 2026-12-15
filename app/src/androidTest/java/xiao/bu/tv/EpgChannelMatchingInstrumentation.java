@@ -21,7 +21,8 @@ import java.util.concurrent.TimeUnit;
 /** Actual XML parser, lookup, source merge and v1 SQLite migration, fully offline. */
 public final class EpgChannelMatchingInstrumentation extends Instrumentation {
     private int checks;
-    public void onCreate(Bundle args){super.onCreate(args);start();}
+    private String origin = "";
+    public void onCreate(Bundle args){super.onCreate(args);origin=args.getString("origin", "");start();}
     private void check(boolean value,String reason){checks++;if(!value)throw new AssertionError(reason);}
     private static Object field(Object value,String name)throws Exception{
         Field field=value.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(value);
@@ -67,6 +68,67 @@ public final class EpgChannelMatchingInstrumentation extends Instrumentation {
         programme(manager,"CCTV4","CCTV4CaseB","Opaque B schedule");
         programme(manager,"CCTV4","CCTV4-EU","Europe schedule");
     }
+    private void dailyDisplay(EpgManager manager) throws Exception {
+        long now = System.currentTimeMillis();
+        long today = EpgManager.dayStart(now);
+        Channel channel = channel("吉林卫视", null);
+        EpgManager.Program old = new EpgManager.Program(today - 3_600_000, today, "昨日节目");
+        EpgManager.Program live = new EpgManager.Program(today, now + 3_600_000, "当日节目");
+        List<EpgManager.Program> stale = java.util.Collections.singletonList(old);
+        List<EpgManager.Program> fresh = java.util.Arrays.asList(old, live);
+        EpgManager.CurrentProgram current = new EpgManager.CurrentProgram();
+        Field loading = EpgManager.class.getDeclaredField("loading");
+        loading.setAccessible(true);
+        loading.setBoolean(manager, true);
+        check(EpgManager.LOADING_TEXT.equals(current.titleFor(manager, channel, now)),
+                "Channel row did not report ongoing EPG loading");
+        loading.setBoolean(manager, false);
+        check("暂无当前节目".equals(current.titleFor(manager, channel, now)),
+                "Channel row retained its loading state after the request finished");
+        runOnMainSync(() -> {
+            EpgListAdapter list = new EpgListAdapter(getTargetContext(), new UiScaleHelper());
+            list.setDatePickerEnabled(true);
+            list.showPrograms(stale, channel);
+            check(list.getCount() == 0 && list.availableDays().isEmpty(),
+                    "Yesterday's schedule escaped into today's EPG");
+            list.setDatePickerEnabled(false);
+            list.showPrograms(stale, channel);
+            check(list.getCount() == 0, "Yesterday was shown without the date picker");
+            list.setDatePickerEnabled(true);
+            list.showPrograms(fresh, channel);
+            check(list.getCount() == 1 && list.getItem(0) == live, "Today's schedule was not displayed");
+        });
+    }
+
+    private void liveFixtures(FixtureContext context, String origin) throws Exception {
+        PlaylistManager playlist = new PlaylistManager(context);
+        byte[] m3u = playlist.readForMobile(origin + "/all.m3u");
+        Method parsePlaylist = PlaylistManager.class.getDeclaredMethod("parse", byte[].class, String.class);
+        parsePlaylist.setAccessible(true);
+        ChannelCatalog.Group[] groups = (ChannelCatalog.Group[]) parsePlaylist.invoke(null, m3u, origin + "/all.m3u");
+        int channels = 0;
+        boolean found = false;
+        for (ChannelCatalog.Group group : groups) for (Channel channel : group.channels) {
+            channels++;
+            if ((origin + "/cctv6.m3u8").equals(channel.sourceUrl(0))) found = channel.catchupDays() > 0;
+        }
+        check(channels >= 30 && found, "ysp-live did not import its channels and catchup: " + channels);
+
+        EpgManager real = new EpgManager(context);
+        CountDownLatch loaded = new CountDownLatch(1);
+        real.refresh(new String[]{origin + "/qa-primary.xml", origin + "/qa-weishi.xml.gz"}, () -> {
+            if (!real.isLoading()) loaded.countDown();
+        });
+        check(loaded.await(15, TimeUnit.SECONDS) && real.getLastError().isEmpty(), "Live feed fixtures did not load");
+        for (String name : new String[]{"吉林卫视", "甘肃卫视", "宁夏卫视", "内蒙古卫视", "云南卫视", "山西卫视"}) {
+            List<EpgManager.Program> rows = real.programsFor(channel(name, null));
+            check(!rows.isEmpty(), name + " missing from the combined guide");
+            String title = new EpgManager.CurrentProgram().titleFor(real, channel(name, null), System.currentTimeMillis());
+            check(!title.isEmpty() && !"暂无当前节目".equals(title), name + " has no live programme: " + title);
+        }
+        ((SQLiteOpenHelper)field(real,"database")).close();
+    }
+
     private static final class FixtureContext extends ContextWrapper {
         final File directory;final String prefix="epg-match-"+System.nanoTime()+"-";
         FixtureContext(Context base){super(base);directory=new File(base.getCacheDir(),prefix);directory.mkdirs();}
@@ -87,6 +149,7 @@ public final class EpgChannelMatchingInstrumentation extends Instrumentation {
         try{
             byte[] bytes=xml();Object parsed=parse(bytes);manager=new EpgManager(context);guide(manager,parsed);schedules(manager);
             check(((java.util.Map)field(parsed,"programsByChannel")).size()==6,"Parser collapsed opaque XMLTV IDs");
+            dailyDisplay(manager);
             Object fallback=parse(bytes);
             Method merge=EpgManager.class.getDeclaredMethod("mergeGuide",parsed.getClass(),parsed.getClass());merge.setAccessible(true);
             merge.invoke(null,parsed,fallback);schedules(manager);
@@ -109,7 +172,8 @@ public final class EpgChannelMatchingInstrumentation extends Instrumentation {
             check(backup.length()==bytes.length,"Migration removed XML backup");
             CountDownLatch refreshed=new CountDownLatch(1);cold.refresh(new String[]{source},refreshed::countDown);
             check(refreshed.await(3,TimeUnit.SECONDS)&&cold.getLastError().isEmpty(),"Fresh rebuilt cache attempted network");schedules(cold);
-            result.putString("stream","PASS "+checks+" Android "+android.os.Build.VERSION.RELEASE+" XML/SQLite checks: distinct Asia/Europe/Americas/4K schedules, exact IDs, source merge and offline v1 cache migration");code=-1;
+            if (!origin.isEmpty()) liveFixtures(context, origin);
+            result.putString("stream","PASS "+checks+" Android "+android.os.Build.VERSION.RELEASE+" XML/SQLite checks: distinct Asia/Europe/Americas/4K schedules, exact IDs, source merge, daily display and offline v1 cache migration"+(origin.isEmpty()?"":", ysp-live import and supplemental satellite programmes")+"");code=-1;
         }catch(Throwable error){result.putString("stream",android.util.Log.getStackTraceString(error));}
         finally{
             try{if(manager!=null)((SQLiteOpenHelper)field(manager,"database")).close();if(cold!=null)((SQLiteOpenHelper)field(cold,"database")).close();}catch(Throwable ignored){}

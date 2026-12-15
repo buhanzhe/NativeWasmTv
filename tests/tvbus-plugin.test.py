@@ -11,6 +11,7 @@ methods+=method('    static boolean metadataChanged(', '    private File downloa
 methods+=method('    static void validate(', '    private static String hash(')
 test='''import java.io.*;public class TvbusCheck {
 static class BuildConfig { static String CJS_PLUGIN_ABI="arm64-v8a"; }
+static class RuntimeAbi { static String current(){return BuildConfig.CJS_PLUGIN_ABI;} }
 static class JSONObject {
  java.util.Map<String,String> values=new java.util.HashMap<>();
  JSONObject put(String key,String value){values.put(key,value);return this;}

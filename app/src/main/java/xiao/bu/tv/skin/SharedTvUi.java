@@ -571,7 +571,14 @@ public abstract class SharedTvUi implements TvUi {
             if(remoteNavigation!=remote){remoteNavigation=remote;invalidateRows(categories);invalidateRows(options);}
             if(getContext() instanceof InputMode)((InputMode)getContext()).themeInputMode(remote);
         }
-        public boolean dispatchTouchEvent(MotionEvent event){if(event.getActionMasked()==MotionEvent.ACTION_DOWN)inputMode(false);return super.dispatchTouchEvent(event);}
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            if (event.getActionMasked() != MotionEvent.ACTION_CANCEL) inputMode(false);
+            return super.dispatchTouchEvent(event);
+        }
+        @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+            if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) inputMode(false);
+            return super.dispatchGenericMotionEvent(event);
+        }
         protected boolean onRequestFocusInDescendants(int direction,Rect previous){return focusOptions?options.requestFocus(direction,previous):categories.requestFocus(direction,previous);}
         void choose(int pos){if(binding||pos==category)return;category=pos;populate(false);}
         void refresh(){populate(true);}

@@ -2,6 +2,7 @@ package xiao.bu.tv;
 
 final class ContinuousTsPolicy {
     private ContinuousTsPolicy() {}
+    static boolean supportsApi(int sdk) { return sdk < 24; }
     static boolean defaultEnabled(int physicalCores) { return physicalCores == 1; }
     static int physicalCores() {
         try {

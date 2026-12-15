@@ -2,6 +2,7 @@ package xiao.bu.tv;
 
 /** Optional embedding-app policies. The reusable engine contains no site rules. */
 public interface LiteHostPolicy {
+  default boolean ignoreCertificateErrors(){return true;}
     default boolean preserveMediaPipeline(String page){return false;}
     default boolean preferNativeHls(String page,String media){return false;}
     default boolean allowAuthRenewal(String page){return false;}

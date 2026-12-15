@@ -34,10 +34,10 @@ final class WebLastFrame {
     private Bitmap frame;
     private int generation, request = -1, polls;
     private Runnable captureFallback;
-    private boolean capturing, closed, transitionCovered;
+    private boolean capturing, closed;
     private final Runnable check = new Runnable() {
         @Override public void run() {
-            if (closed || !hasCover()) return;
+            if (closed || frame == null) return;
             if (request >= 0 && host.ready(request)) { clear(); host.finished(false); return; }
             if (++polls >= 150) { clear(); host.finished(true); return; }
             ui.postDelayed(this, 200L);
@@ -62,23 +62,11 @@ final class WebLastFrame {
         root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
     }
 
-    private boolean hasCover() { return frame != null || transitionCovered; }
-    boolean active() { return hasCover() || capturing; }
+    boolean hasFrame() { return frame != null; }
+    boolean active() { return hasFrame() || capturing; }
     boolean isSwipePreview() { return swipePreview; }
     boolean isNativeSwipe() { return nativeSwipe; }
-    View animationView() { return hasCover() ? cover : null; }
-
-    /** Replace outgoing pixels before an asynchronous channel/source selection. */
-    void conceal() {
-        if (closed) return;
-        clear();
-        transitionCovered = true;
-        cover.setBackgroundColor(android.graphics.Color.BLACK);
-        cover.setVisibility(View.VISIBLE);
-        matte.setVisibility(View.VISIBLE);
-        raise();
-        ui.postDelayed(check, 200L);
-    }
+    View animationView() { return hasFrame() ? cover : null; }
 
     void preview(float x, float y) {
         if (!swipePreview) { previewOrigin = request; request = -1; polls = 0; }
@@ -111,8 +99,12 @@ final class WebLastFrame {
         capture(null, navigate);
     }
 
-    void captureVideo(DirectVideoView video, Runnable navigate) {
-        if (!video.isTextureOutput()) { captureSurface(video.getSurfaceView(), navigate); return; }
+    void captureForSwitch(Runnable navigate) {
+        capture(null, navigate, 80L);
+    }
+
+    void captureForSwitch(DirectVideoView video, Runnable navigate) {
+        if (!video.isTextureOutput()) { capture(video.getSurfaceView(), navigate, 80L); return; }
         cancelCapture(); request = -1; polls = 0;
         View output = video.getRenderView();
         int width = output.getWidth(), height = output.getHeight();
@@ -140,6 +132,10 @@ final class WebLastFrame {
     }
 
     private void capture(SurfaceView video, Runnable navigate) {
+        capture(video, navigate, 500L);
+    }
+
+    private void capture(SurfaceView video, Runnable navigate, long timeoutMs) {
         cancelCapture();
         request = -1; polls = 0;
         if (frame != null) { navigate.run(); return; }
@@ -163,7 +159,7 @@ final class WebLastFrame {
             if (token != generation || !capturing) return;
             capturing = false; generation++; captureFallback = null; navigate.run();
         };
-        ui.postDelayed(captureFallback, 500L);
+        ui.postDelayed(captureFallback, timeoutMs);
         try {
             PixelCopy.OnPixelCopyFinishedListener done = result -> {
                 if (token != generation || closed || !capturing) { bitmap.recycle(); return; }
@@ -205,14 +201,14 @@ final class WebLastFrame {
     }
 
     void bind(int id) {
-        if (!hasCover()) return;
+        if (!hasFrame()) return;
         if (request != id) nativeFrameReady = false;
         request = id;
         if (swipePreview) previewOrigin = id;
         polls = 0;
     }
     void nativeReady(int id) {
-        if (!hasCover() || request != id) return;
+        if (!hasFrame() || request != id) return;
         if (nativeSwipeAnimating) { nativeFrameReady=true; return; }
         clear(); host.finished(false);
     }
@@ -234,7 +230,7 @@ final class WebLastFrame {
     }
 
     void raise() {
-        if (!hasCover() || source.getParent() != root) return;
+        if (!hasFrame() || source.getParent() != root) return;
         if (root.indexOfChild(cover) <= root.indexOfChild(source)) {
             root.removeView(cover);
             root.addView(cover, root.indexOfChild(source) + 1, new FrameLayout.LayoutParams(-1, -1));
@@ -257,7 +253,7 @@ final class WebLastFrame {
     }
 
     void clear() {
-        cancelCapture(); ui.removeCallbacks(check); request = -1; polls = 0; transitionCovered = false;
+        cancelCapture(); ui.removeCallbacks(check); request = -1; polls = 0;
         swipePreview = false; previewOrigin = -1; previewX = previewY = 0f;
         nativeSwipe=nativeSwipeAnimating=nativeFrameReady=false;
         nativeSwipeGeneration++;

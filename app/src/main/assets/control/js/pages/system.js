@@ -146,9 +146,49 @@ function renderSystemInfo() {
   setSystemInfo("sysIpv4", info.lanIpv4);
   setSystemInfo("sysIpv6", info.publicIpv6);
 }
+var systemCacheInfo = null, systemCacheBusy = false;
+function updateSystemCache(clear) {
+  if (systemCacheBusy) return;
+  systemCacheBusy = true;
+  var button = document.getElementById("clearSystemCache");
+  button.disabled = true;
+  setSystemInfo("systemCacheSize", clear ? "正在清理…" : "正在统计…");
+  api("/api/system/cache", clear ? { confirm: true } : null, function (error, data) {
+    systemCacheBusy = false;
+    button.disabled = false;
+    if (error) {
+      systemCacheInfo = null;
+      setSystemInfo("systemCacheSize", "读取失败，点按重试");
+      toast(error.message, true);
+      return;
+    }
+    systemCacheInfo = data;
+    setSystemInfo("systemCacheSize", "当前占用 " + formatBytes(data.bytes));
+    if (clear) toast("已清理 " + formatBytes(data.clearedBytes) +
+      (data.warning ? "，" + data.warning : ""), !!data.warning);
+  }, 30000);
+}
+
+function confirmCacheClear() {
+  if (systemCacheBusy) return;
+  var info = systemCacheInfo;
+  if (!info) return updateSystemCache(false);
+  if (!info.bytes) return toast("暂无可清理的缓存");
+  var details = [];
+  if (info.images) details.push("台标和封面 " + formatBytes(info.images));
+  if (info.epg) details.push("节目单 " + formatBytes(info.epg));
+  if (info.web) details.push("网页资源 " + formatBytes(info.web));
+  if (info.other) details.push("其他缓存 " + formatBytes(info.other));
+  NtvDialogs.confirm("确定清理 " + formatBytes(info.bytes) + " 缓存？包括" + details.join("、") +
+    "。保留频道配置、收藏、登录信息和已安装插件。", function (accepted) {
+      if (accepted) updateSystemCache(true);
+    });
+}
+
 function renderPageState() {
   renderSystemInfo();
   renderApkTransfer();
+  updateSystemCache(false);
 }
 startPage();
 

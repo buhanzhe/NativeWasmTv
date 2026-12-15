@@ -31,6 +31,7 @@ final class BlDanmaku extends View {
     private final Paint outline=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint spritePaint=new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Clock clock;
+    private final BlDanmakuPacing pacing=new BlDanmakuPacing();
     private final BlUi ui;
     private final SharedPreferences prefs;
     private final List<Drawn> visible=new ArrayList<>();
@@ -98,8 +99,28 @@ final class BlDanmaku extends View {
         if(animating)animationFrames++;
         boolean moved=framePosition!=position;
         framePosition=position;
-        if(previous<0||(moved&&!visible.isEmpty())||(next<lines.size()&&lines.get(next).at<=position))invalidate();
-        schedule(animating?0:SAMPLE_MS);
+        if(previous<0||(next<lines.size()&&lines.get(next).at<=position))invalidate();
+        else if(moved&&!visible.isEmpty())invalidateMovingLines(position);
+        int delay=pacing.delay((long)now,animating&&moved&&!visible.isEmpty());
+        // Keep checking the media clock during gaps without waking up for
+        // every display refresh. Wake early enough for 2x playback.
+        boolean gap=visible.isEmpty()&&(next>=lines.size()||lines.get(next).at-position>3*SAMPLE_MS);
+        schedule(!animating||gap?SAMPLE_MS:delay);
+    }
+
+    // Include both ends of each motion path. Fixed comments only need a redraw
+    // at expiry. Never clip a new line or a layout/seek invalidation.
+    private void invalidateMovingLines(double position){
+        int topEdge=getHeight(),bottomEdge=0;
+        for(int i=0;i<visible.size();i++){
+            Drawn item=visible.get(i);
+            if((item.line.mode==4||item.line.mode==5)&&position-item.line.at<life)continue;
+            if(item.sprite==null){invalidate();return;}
+            float y=item.y-item.baseline;
+            topEdge=Math.min(topEdge,(int)y-1);
+            bottomEdge=Math.max(bottomEdge,(int)y+item.sprite.getHeight()+2);
+        }
+        if(bottomEdge>topEdge)invalidate(0,Math.max(0,topEdge),getWidth(),Math.min(getHeight(),bottomEdge));
     }
 
     private double estimate(double now){return anchorPosition+(now-anchorTime)*velocity;}
@@ -125,7 +146,12 @@ final class BlDanmaku extends View {
         animating=moving;
     }
 
+    void videoSize(int width,int height){
+        pacing.videoSize(android.os.Build.VERSION.SDK_INT,width,height);
+    }
+
     void configure(){
+        pacing.reset();
         enabled=prefs.getBoolean("dm_enabled",true);
         top=prefs.getBoolean("dm_top",true);
         bottom=prefs.getBoolean("dm_bottom",true);
@@ -206,6 +232,19 @@ final class BlDanmaku extends View {
         postDelayed(frame,delay==0?16:delay);
     }
 
+    // A quality switch keeps the same timeline. Freeze visible sprites while the
+    // decoder is replaced, instead of rebuilding the previous eight seconds.
+    void holdPosition(long at){
+        if(live||previous<0||Math.abs(at-previous)>=SEEK_JUMP_MS){
+            resync();
+            return;
+        }
+        framePosition=anchorPosition=lastSample=at;
+        velocity=0;
+        animating=false;
+        nextSample=0;
+    }
+
     void resync(){
         lastSample=-1;
         nextSample=0;
@@ -265,7 +304,8 @@ final class BlDanmaku extends View {
             }
         }
         admitLines(now,bottomEdge);
-        for(Drawn item:visible){
+        for(int i=0;i<visible.size();i++){
+            Drawn item=visible.get(i);
             int mode=item.line.mode;
             double elapsed=Math.max(0,now-item.line.at);
             float x=mode==4||mode==5?(getWidth()-item.width)/2:
@@ -307,7 +347,8 @@ final class BlDanmaku extends View {
     }
 
     private boolean laneFree(BlDanmakuData.Line line,float y,float speed,float row,double now){
-        for(Drawn old:visible){
+        for(int i=0;i<visible.size();i++){
+            Drawn old=visible.get(i);
             if(Math.abs(old.y-y)>=row)continue;
             if(line.mode>=4||old.line.mode>=4)return false;
             double oldElapsed=now-old.line.at;

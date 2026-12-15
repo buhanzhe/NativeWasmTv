@@ -2,6 +2,8 @@ apply plugin: 'com.android.application'
 
 import groovy.json.JsonOutput
 import java.security.MessageDigest
+import com.android.apksig.ApkSigner
+import com.android.build.api.artifact.SingleArtifact
 
 def browserBuild = gradle.ext.ntvBrowserBuild
 def browserEnabled = browserBuild.browserEnabled
@@ -395,6 +397,45 @@ task generateVersionFile {
         logger.lifecycle("Generated ${liteOutput} (arm32=${sha25632 ?: 'unset'}, "
                 + "arm64=${sha25664 ?: 'unset'}, x86=${sha256X86 ?: 'unset'}, "
                 + 'startupVersionCode=6)')
+    }
+}
+
+if (releaseSigningAvailable) {
+    def compactReleaseApks = tasks.register('compactReleaseApks')
+    def zipalignName = System.getProperty('os.name').startsWith('Windows') ? 'zipalign.exe' : 'zipalign'
+    def buildToolsVersion = android.buildToolsVersion
+    def zipalign = androidComponents.sdkComponents.sdkDirectory.map {
+        it.file("build-tools/${buildToolsVersion}/${zipalignName}")
+    }
+    androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
+        def apkName = "app-${variant.flavorName}-release.apk"
+        def source = variant.artifacts.get(SingleArtifact.APK.INSTANCE).map { it.file(apkName) }
+        def target = layout.buildDirectory.file("outputs/compact-apk/${apkName}")
+        def compact = tasks.register("compact${variant.name.capitalize()}Apk") {
+            inputs.files(source, releaseKeystore, releaseSigningInfo, zipalign)
+            outputs.file(target)
+            doLast {
+                File aligned = new File(temporaryDir, apkName)
+                File output = target.get().asFile
+                output.parentFile.mkdirs()
+                project.exec {
+                    commandLine(zipalign.get().asFile, '-f', '-z', '-P', '16', '4', source.get().asFile, aligned)
+                }
+                // ZIP compression invalidates the APK signing block. Sign with
+                // the same key and retain the v1 signature required by Android 4.x.
+                def alias = releaseSigningProperties.getProperty('alias')
+                def store = java.security.KeyStore.getInstance(releaseKeystore,
+                        releaseSigningProperties.getProperty('storePassword').toCharArray())
+                def signer = new ApkSigner.SignerConfig.Builder(alias,
+                        store.getKey(alias, releaseSigningProperties.getProperty('keyPassword').toCharArray()),
+                        store.getCertificateChain(alias).toList()).build()
+                new ApkSigner.Builder([signer]).setInputApk(aligned).setOutputApk(output)
+                        .setV1SigningEnabled(true).setV2SigningEnabled(true)
+                        .setV3SigningEnabled(false).setV4SigningEnabled(false).build().sign()
+                project.exec { commandLine(zipalign.get().asFile, '-c', '-P', '16', '4', output) }
+            }
+        }
+        compactReleaseApks.configure { dependsOn(compact) }
     }
 }
 

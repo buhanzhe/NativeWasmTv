@@ -28,11 +28,12 @@ static final String TAG="test";
 static class Result {String status="unavailable",error="";}
 static class SniffedResource {
  int requestId=1;String url="https://cdn.test/live.m3u8",pageUrl="",userAgent="",cookies="";Result metadata;
+ boolean automaticTakeover;
 }
 static class Probe {
  interface Callback {void complete(Result result);}
  Callback callback;
- void submit(String u,String p,String a,String c,Callback cb){callback=cb;}
+ void submit(String u,String p,String a,String c,boolean automatic,Callback cb){callback=cb;}
 }
 static class Web {int fullscreen;void showPlaybackFullscreen(){fullscreen++;}String key="1:1";boolean visible=true;boolean hasRetainedPage(){return true;}
  boolean isPageVisible(){return visible;}String currentResourcePageKey(){return key;}}

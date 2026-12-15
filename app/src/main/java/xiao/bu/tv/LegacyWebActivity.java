@@ -154,7 +154,9 @@ public final class LegacyWebActivity extends Activity implements WebSourceView.L
         if (!running || !token.equals(data.getString("token"))) return;
         String action = data.getString("action", "");
         switch (action) {
-            case "configuration": source.applyInteractiveBrowser(data.getBoolean("interactiveBrowser",false)); source.applyConfiguration(data.getString("viewport", "720p"), data.getBoolean("images", true),
+            case "configuration":
+                TlsCompat.setIgnoreCertificateErrors(data.getBoolean("ignoreCertificateErrors", TlsCompat.ignoresCertificateErrors()));
+                source.applyInteractiveBrowser(data.getBoolean("interactiveBrowser",false)); source.applyConfiguration(data.getString("viewport", "720p"), data.getBoolean("images", true),
                     data.getString("ua", "windows"), data.getString("version", "native"), data.getFloat("pageScale", 1f),
                     data.getBoolean("ads", false), data.getBoolean("rtc"), data.getBoolean("scripts"), data.getString("userScripts", "[]"));
                 source.applyBackgroundPlayback(data.getBoolean("backgroundPlayback",true));
@@ -188,7 +190,7 @@ public final class LegacyWebActivity extends Activity implements WebSourceView.L
             case "play": source.setMultimediaPaused(false); break;
             case "trim": source.trimMemory(); break;
             case "profileFlush": if(!source.flushSharedProfile(()->result(data.getInt("id"),null,null)))result(data.getInt("id"),null,null);break;
-            case "cache": source.clearBrowserCache(error -> result(data.getInt("id"),error,null)); break;
+            case "cache": source.clearBrowserCache(data.getBoolean("resourcesOnly"), error -> result(data.getInt("id"),error,null)); break;
             case "shutdown":
                 if (android.os.Build.VERSION.SDK_INT >= 21) android.webkit.CookieManager.getInstance().flush();
                 else { android.webkit.CookieSyncManager.createInstance(this); android.webkit.CookieSyncManager.getInstance().sync(); }
@@ -233,6 +235,7 @@ public final class LegacyWebActivity extends Activity implements WebSourceView.L
     private boolean foreground;
     @Override protected void onResume() {
         super.onResume();
+        getWindow().getDecorView().setSystemUiVisibility(FullscreenPolicy.flags(this, true));
         foreground = true;
         if (source != null && request >= 0) event("visibility", new Bundle());
         rendererBeat = uiBeat = SystemClock.elapsedRealtime();

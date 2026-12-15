@@ -10,6 +10,11 @@ int main(void) {
     assert(ntv_vod_reserve_ms(2, 5000, 100000, 150000) == 60000);
     assert(ntv_vod_reserve_ms(2, 10000, 12000, 1000) == 1000);
     assert(ntv_vod_reserve_ms(2, 10000, 12000, 0) == 0);
+    assert(ntv_vod_initial_reserve_ms(2, 2200, 500, 20000, 1) == 2000);
+    assert(ntv_vod_initial_reserve_ms(2, 2200, 550, 1800, 1) == 1800);
+    assert(ntv_vod_initial_reserve_ms(2, 2200, 900, 20000, 1) == 5000);
+    assert(ntv_vod_initial_reserve_ms(2, 1800, 300, 20000, 1) == 5000);
+    assert(ntv_vod_initial_reserve_ms(2, 2200, 500, 20000, 0) == 5000);
     // Five-second fragments downloaded in six seconds: reserve follows the clip,
     // then shrinks as playback approaches the end instead of targeting two minutes.
     int reserve = ntv_vod_reserve_ms(2, 25000, 30000, 150000);

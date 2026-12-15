@@ -525,7 +525,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private void updateLiteWebPreparse(boolean catalogueLive){
         if(!LiteWebPlayback.supported()||!litePreparseEnabled||!catalogueLive||!windowContentActive||isFinishing()
                 ||multimediaSuspended||backgroundPlaybackSuspended||Build.VERSION.SDK_INT<19){if(liteWebPreloader!=null)liteWebPreloader.close();return;}
-        ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(info);
+        ActivityManager.MemoryInfo info = PlaybackDeviceStatus.memory(this);
+        if (info == null) return;
         if(liteWebPreloader!=null&&liteWebPreloader.occupied()){
             if(info.lowMemory||info.availMem<128L*1024*1024)liteWebPreloader.close();return;
         }
@@ -554,10 +555,23 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private boolean catchupTimeVerified;
     private String catchupValidationError="";
     private CatchupPreloader catchupPreloader;
+    private Ku9ScriptResolver pendingCatchupScript;
+    private Runnable catchupScriptTimeout;
     private int catchupLoadGeneration;
     private HlsProxyServer preparedCatchupProxy;
+    private PreparedCatchupScript preparedCatchupScript;
     private int preparedCatchupRequest=-1;
     private int catchupGroupIndex=-1,catchupChannelIndex=-1;
+
+    private static final class PreparedCatchupScript {
+        final Ku9ScriptResolver resolver;
+        final Ku9ScriptResolver.Result media;
+
+        PreparedCatchupScript(Ku9ScriptResolver resolver, Ku9ScriptResolver.Result media) {
+            this.resolver = resolver;
+            this.media = media;
+        }
+    }
 
     private YangshipinWebResolver yangshipinResolver;
     private boolean cjsPluginInstallInProgress;
@@ -851,7 +865,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (completed) completeVideoPlayback(false);
     }
 
-    private int maxSoftwareVideoPixels;
+    private boolean limitSoftwareVideoPixels;
     private volatile IMediaPlayer player;
     private int androidMp3FallbackRequestId = -1;
     private int systemCodecFallbackRequestId = -1;
@@ -869,7 +883,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private TvbusPlugin tvbusPlugin;
     private Channel quickChannel;
     private boolean openingQuickChannel;
-    private java.io.File quickMediaFile;
+    private volatile java.io.File quickMediaFile;
     private android.graphics.Bitmap quickImageBitmap;
     private ImageView quickImageView;
     private boolean quickWebInteractive;
@@ -942,6 +956,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private String directHttpMediaUrl;
     private int directHlsFallbackRequestId = -1;
     private int directAudioFallbackRequestId = -1;
+    private int directVideoFileFallbackRequestId = -1;
     private boolean activeEmbeddedCctvResolver;
     private boolean activeEmbeddedYangshipinResolver;
     private boolean activeEmbeddedCjsResolver;
@@ -1009,6 +1024,14 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private long bufferingStartedAt;
     private long lastPlaybackProgressAt;
     private long lastVideoOutputAt;
+    private long legacySlowDecodeSince, legacyFrameSampleAt, legacyFrameCount;
+    private static final int LEGACY_SOFTWARE_PIXELS = 1920 * 1088;
+    private static final int UHD_SOFTWARE_LIMIT = 3840 * 2160 - 1;
+    private static final String DECODE_MEMORY_LOW = "设备内存不足，已停止播放，请切换较低清晰度线路";
+    private static final String LEGACY_SOFTWARE_LIMIT = "设备无法软解此分辨率，请切换较低清晰度线路";
+    private static final String LEGACY_SOFTWARE_SLOW = "设备软解跟不上，已停止播放，请切换较低清晰度线路";
+    private static final String KITKAT_UHD_UNAVAILABLE = "设备无法播放此 4K 视频，请切换较低清晰度线路";
+    private static final String DECODER_RELEASE_TIMEOUT = "解码器释放超时，请稍后重试";
     private long playbackHealthySince;
     private long lastPlaybackPosition = -1L;
     private long estimatedVideoBitrate = -1L;
@@ -1361,6 +1384,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private float channelSwitchDirectionY;
     private int channelSwitchRequestId = -1;
     private int concealedVideoRequestId = -1;
+    private DirectVideoView retainedVideoFrame;
     private AudioManager playbackAudioManager;
     private AudioModeMonitor audioModeMonitor;
     private ChannelMediaSession channelMediaSession;
@@ -1377,15 +1401,17 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         final String pageUrl;
         final String userAgent;
         final String cookies;
+        final boolean automaticTakeover;
         volatile SniffedMediaProbe.Result metadata;
 
         SniffedResource(int requestId, String url, String pageUrl,
-                String userAgent, String cookies) {
+                String userAgent, String cookies, boolean automaticTakeover) {
             this.requestId = requestId;
             this.url = url;
             this.pageUrl = pageUrl;
             this.userAgent = userAgent;
             this.cookies = cookies;
+            this.automaticTakeover = automaticTakeover;
         }
     }
 
@@ -1884,7 +1910,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (epgEnabled) {
             updateEpgPriority(currentChannelIndex);
             epgManager.restoreCached(effectiveEpgUrls(), this::postEpgViewRefresh);
-        }
+        } else prepareChannelLogos();
         if (!lowResourceDevice) {
             showChannelMenu(currentGroupIndex);
         } else {
@@ -1974,13 +2000,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private long lastStartupMaintenanceAt;
 
     private boolean hasTelevisionUi() {
-        // Configuration is already present in this process. Avoid
-        // UiModeManager.getCurrentModeType(), whose synchronous Binder call can
-        // stall activity startup on some Android 5.x television firmware.
-        int modeType = getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_TYPE_MASK;
-        return modeType == Configuration.UI_MODE_TYPE_TELEVISION
-                || getPackageManager().hasSystemFeature("android.software.leanback");
+        return FullscreenPolicy.hasTelevisionUi(this);
     }
 
     private static final class TakeoverChannelSelection {
@@ -2050,7 +2070,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 if (backgroundPlaybackSuspended) return;
                 if (pendingPlayerRequestId == playRequestId && pendingPlayerChannel != null) {
                     startPendingPlayer();
-                } else if (player != null) {
+                } else if (player != null && !isAudioOnlyPluginVod(activePlayerStreamUrl)) {
                     if (holder != null) player.setDisplay(holder);
                     else player.setSurface(surface);
                 }
@@ -2062,6 +2082,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     return;
                 }
                 AppLog.i(TAG, "Physical video surface destroyed sdk=" + Build.VERSION.SDK_INT);
+                if (isAudioOnlyPluginVod(activePlayerStreamUrl)) return;
                 if (hasActivePlayer() && Build.VERSION.SDK_INT < Build.VERSION_CODES.M
                         && activePlayerChannel != null && activePlayerStreamUrl != null
                         && !(backgroundPlaybackEnabled&&!windowContentActive)) {
@@ -2117,7 +2138,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             // A cast session can navigate without replacing its decoder.
             DirectVideoView unused=videoView;
             videoView=retiringVideoView; standbyVideoView=unused;
-            videoView.setFrameCovered(concealedVideoRequestId >= 0);
+            videoView.setFrameCovered(concealedVideoRequestId >= 0 && retainedVideoFrame != videoView);
         }
         DirectVideoView retired = standbyVideoView;
         standbyVideoView = null;
@@ -2295,15 +2316,16 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         || WebTvPlaybackPolicy.webPlayerOnly(webSourceView.currentPageUrl())) return;
                 AppLog.i(TAG, "Web source stream discovered channel=" + webSourceView.currentChannelTitle()
                         + " url=" + streamUrl);
-                SniffedResource resource = new SniffedResource(requestId, streamUrl,
-                        pageUrl, userAgent, cookies);
-                rememberSniffedResource(resource);
-                if (findSniffedResource(streamUrl) != resource) return;
-                if (!isQuickWebInteractive() && requestId != webOriginalFallbackRequestId && webViewAutoPlay && webViewAutoPlaySniffed && !LiteEngine.keepsOriginalMediaPipeline(pageUrl)
+                boolean automaticTakeover = requestId != webOriginalFallbackRequestId
+                        && webViewAutoPlay && webViewAutoPlaySniffed
                         && WebTvPlaybackPolicy.autoTakeoverAllowed(pageUrl, webSourceView.currentChannelUrl())
                         && WebTvPlaybackPolicy.autoTakeoverAllowed(webSourceView.currentPageUrl(), webSourceView.currentChannelUrl())
                         && !(requestId == manualWebPlaybackRequestId
-                        && manualWebPlaybackPageKey.equals(webSourceView.currentResourcePageKey()))) {
+                        && manualWebPlaybackPageKey.equals(webSourceView.currentResourcePageKey()));
+                SniffedResource resource = new SniffedResource(requestId, streamUrl,
+                        pageUrl, userAgent, cookies, automaticTakeover);
+                rememberSniffedResource(resource);
+                if (automaticTakeover && findSniffedResource(streamUrl) == resource) {
                     startSniffedResource(resource, true);
                 }
                 // Discovery updates the phone's resource list. It is not a native
@@ -2435,7 +2457,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private void probeSniffedResource(SniffedResource resource) {
-        sniffedMediaProbe.submit(resource.url, resource.pageUrl, resource.userAgent, resource.cookies, result -> {
+        sniffedMediaProbe.submit(resource.url, resource.pageUrl, resource.userAgent, resource.cookies,
+                resource.automaticTakeover, result -> {
             synchronized (sniffedResources) {
                 if (sniffedResources.get(resource.url) == resource) {
                     resource.metadata = result;
@@ -2617,7 +2640,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         releasePlayer();
         clearSniffedResources();
         cancelCustomSourceTimeout();
-        videoView.setVisibility(View.INVISIBLE);
+        if (retainedVideoFrame != videoView) videoView.setVisibility(View.INVISIBLE);
         showLoading(channel.name, "正在打开网页直播");
         logChannelSwitchStage(requestId, "resolve-begin");
         logChannelSwitchStage(requestId, "web-page-open");
@@ -2647,7 +2670,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         closeWebSource();
         releasePlayer();
         cancelCustomSourceTimeout();
-        videoView.setVisibility(View.INVISIBLE);
+        if (retainedVideoFrame != videoView) videoView.setVisibility(View.INVISIBLE);
         showLoading(channel.name, "轻量内核正在加载网页");
         liteWebFallback = () -> {
             if (requestId != playRequestId || isFinishing()) return;
@@ -3008,14 +3031,19 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 b.putString("webViewBrowserVersion",webViewBrowserVersion);b.putInt("webViewPageScalePercent",Math.round(webViewPageScale*100));
                 b.putString("webSourceEngine",webSourceEngine);b.putBoolean("liteBrowserSupported",LiteWebPlayback.supported());
                 b.putBoolean("webViewLoadImages",webViewLoadImages);b.putBoolean("webViewAutoPlaySniffed",webViewAutoPlaySniffed);
+                b.putBoolean("ignoreCertificateErrors", TlsCompat.ignoresCertificateErrors());
                 b.putBoolean("webViewAutoPlay",webViewAutoPlay);return b;
             }
             public void settings(Bundle patch){
                 final JSONObject request=new JSONObject();
                 try{for(String key:patch.keySet())request.put(key,patch.get(key));
-                    String domain=webPreferenceMemoryKey();
-                    if(domain==null)throw new JSONException("请先打开需要设置的网页频道");
-                    request.put("webPreferenceScope","domain").put("webPreferenceDomain",domain);
+                    if (patch.containsKey("ignoreCertificateErrors")) {
+                        request.put("webPreferenceScope", "global");
+                    } else {
+                        String domain=webPreferenceMemoryKey();
+                        if(domain==null)throw new JSONException("请先打开需要设置的网页频道");
+                        request.put("webPreferenceScope","domain").put("webPreferenceDomain",domain);
+                    }
                 }
                 catch(JSONException error){Toast.makeText(MainActivity.this,error.getMessage(),Toast.LENGTH_SHORT).show();return;}
                 TvUiPlugin.execute(()->{
@@ -3202,6 +3230,18 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     return buildControlState(view);
                 }
 
+                @Override public String systemCache(boolean clear) throws Exception {
+                    SystemCache cache = new SystemCache(MainActivity.this, quickMediaFile);
+                    JSONObject result = cache.request(clear, epgManager, () -> {
+                        if (channelAdapter != null) channelAdapter.clearLogos();
+                    }, done -> {
+                        if (webSourceView == null) done.complete("网页组件尚未就绪");
+                        else webSourceView.clearBrowserCache(true, done);
+                    });
+                    if (clear && webSourceView != null) webSourceView.invalidateBrowserCacheSize();
+                    return result.toString();
+                }
+
                 @Override public String channelProbeJson(){
                     return channelHealth==null?"{}":channelHealth.progress().toString();
                 }
@@ -3339,19 +3379,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 @Override
                 public String uploadPlaylist(String sourceId, String fileName, byte[] body)
                         throws Exception {
-                    String lowerName = fileName == null ? ""
-                            : fileName.toLowerCase(Locale.US);
-                    boolean bookmarkHtml = lowerName.endsWith(".html")
-                            || lowerName.endsWith(".htm");
-                    if (!bookmarkHtml && body != null && body.length > 0) {
-                        int probeLength = Math.min(body.length, 4096);
-                        String probe = new String(body, 0, probeLength, "UTF-8")
-                                .toLowerCase(Locale.US);
-                        bookmarkHtml = probe.contains("netscape-bookmark-file")
-                                || probe.contains("<a href=") && probe.contains("<dl");
-                    }
                     int bookmarkCount = 0;
-                    if (bookmarkHtml) {
+                    if (ChromeBookmarkImporter.isBookmarkFile(fileName, body)) {
                         ChromeBookmarkImporter.Result converted = ChromeBookmarkImporter.convert(
                                 new ByteArrayInputStream(body));
                         body = converted.playlist;
@@ -3431,7 +3460,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                                 .put("groupCount", customGroups.length)
                                 .put("channelCount", channelCount)
                                 .put("sourceCount", mergedSourceCount)
-                                .put("message", "已接收手机合并的 " + mergedSourceCount
+                                .put("message", mergedSourceCount == 0 ? "已保存频道来源变更，电视列表已更新"
+                                        : "已接收手机合并的 " + mergedSourceCount
                                         + " 个源、" + customGroups.length + " 个分组、"
                                         + channelCount + " 个频道").toString();
                     } finally {
@@ -3494,11 +3524,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 }
             });
             controlServer.start();
-            if (isTelevisionDevice()) {
-                if (castDeviceDiscovery != null) castDeviceDiscovery.close();
-                castDeviceDiscovery = new CastDeviceDiscovery(controlServer.getPort());
-                castDeviceDiscovery.startTelevisionResponder();
-            }
+            if (castDeviceDiscovery != null) castDeviceDiscovery.close();
+            castDeviceDiscovery = new CastDeviceDiscovery(controlServer.getPort());
+            castDeviceDiscovery.startResponder();
             refreshManagementAddress();
         } catch (IOException error) {
             AppLog.e(TAG, "Unable to start management server", error);
@@ -3882,6 +3910,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             JSONObject browserDefaults=WebDomainSettings.defaults(getSharedPreferences(PREFERENCES,MODE_PRIVATE),
                     defaultWebSourceEngine,defaultWebViewUserAgent);
             settings.put("webSourceEngine", defaultWebSourceEngine).put("effectiveWebSourceEngine",webSourceEngine)
+                    .put("ignoreCertificateErrors", TlsCompat.ignoresCertificateErrors())
                     .put("liteNetworkThreadMultiplier",liteNetworkThreadMultiplier)
                     .put("litePreparseEnabled",litePreparseEnabled&&LiteWebPlayback.supported())
                     .put("liteNetworkThreadCounts",new JSONObject()
@@ -5700,8 +5729,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         if (request.has("continuousTsEnabled")) {
             boolean enabled=request.getBoolean("continuousTsEnabled");
-            restartPlayback |= enabled != continuousTsEnabled;
+            boolean wasActive = useContinuousTs();
             continuousTsEnabled=enabled;legacyHlsCompatibilityChannel=null;
+            restartPlayback |= wasActive != useContinuousTs();
             getSharedPreferences(PREFERENCES,MODE_PRIVATE).edit().putBoolean("continuous_ts_enabled",enabled).apply();
         }
         if (request.has("videoRenderMode")) {
@@ -6037,6 +6067,16 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     .putBoolean(WEB_VIEW_AD_BLOCK, webViewAdBlock).apply();
             applyWebViewSettings = true;
         }
+        if (request.has("ignoreCertificateErrors")) {
+            if (TlsCompat.saveIgnoreCertificateErrors(getSharedPreferences(PREFERENCES, MODE_PRIVATE),
+                    request.getBoolean("ignoreCertificateErrors"))) {
+                runOnUiThread(() -> {
+                    litePreparseRequest = -1;
+                    if (liteWebPreloader != null) liteWebPreloader.close();
+                });
+                applyWebViewSettings = true;
+            }
+        }
         if(request.has("webViewPageCoverStyle")){
             String style=request.optString("webViewPageCoverStyle","status");
             if(!"status".equals(style)&&!"black".equals(style))throw new JSONException("不支持的网页遮罩样式");
@@ -6151,7 +6191,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             runOnUiThread(() -> {
                 applyEpgEnabled();
                 if (epgEnabled) refreshEpg();
-                else root.removeCallbacks(deferredEpgRefresh);
+                else {
+                    root.removeCallbacks(deferredEpgRefresh);
+                    prepareChannelLogos();
+                }
                 updateChannelCardEpg(channelName.getText().toString());
             });
         }
@@ -6569,6 +6612,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         epgAdapter.notifyDataSetChanged();
         refreshEpg();
+        prepareChannelLogos();
     }
 
     private void applyPlaylistGroups(final ChannelCatalog.Group[] customGroups)
@@ -6691,6 +6735,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     showChannelMenu(displayed[0] >= 0 ? displayed[0] : ChannelCatalog.firstPlayableGroupIndex());
                 }
                 refreshEpg();
+                prepareChannelLogos();
                 // An open group submenu may precede the deferred startup catalog.
                 // Update in place when it arrives, without polling or reopening the menu.
                 tvUiMenu.refresh();
@@ -7449,6 +7494,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private int selectedChannelUrlRequest = -1;
+    private boolean legacyBrowserWarmupRequested;
     private void logSelectedChannelUrl(int requestId) {
         if (requestId != playRequestId || selectedChannelUrlRequest == requestId) return;
         selectedChannelUrlRequest = requestId;
@@ -7463,6 +7509,48 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         AppLog.i(TAG, "Channel startup timing request=" + requestId + " "
                 + channelStartupTiming.format(requestId));
         if (debugInfoEnabled()) refreshVideoInfo();
+        if (!legacyBrowserWarmupRequested && Build.VERSION.SDK_INT >= 19 && Build.VERSION.SDK_INT <= 25
+                && videoRenderingStarted && "system".equals(defaultWebSourceEngine)) {
+            root.post(() -> warmUpAdjacentWebBrowser(requestId, true));
+        }
+    }
+
+    private void warmUpAdjacentWebBrowser(int requestId, boolean retryMemorySample) {
+        if (requestId != playRequestId || legacyBrowserWarmupRequested || !windowContentActive || isFinishing()
+                || webSourceView == null || quickChannel != null || catchupProgram != null
+                || Runtime.getRuntime().availableProcessors() < 2) return;
+        ActivityManager.MemoryInfo memory = PlaybackDeviceStatus.memory(this);
+        if (memory == null) {
+            if (retryMemorySample) root.postDelayed(() -> warmUpAdjacentWebBrowser(requestId, false), 150L);
+            return;
+        }
+        if (memory.lowMemory
+                || memory.availMem < Math.max(128L * 1024 * 1024, 2 * memory.threshold)) return;
+        if (Build.VERSION.SDK_INT >= 24 && memory.availMem >= 256L * 1024 * 1024) {
+            // Numeric selection can jump straight to a web channel elsewhere in
+            // the group. Warm only Chromium, without opening a site in advance.
+            for (Channel channel : currentGroup().channels) {
+                if (!needsWebBrowserWarmup(channel)) continue;
+                legacyBrowserWarmupRequested = webSourceView.warmUpLegacyBrowser();
+                return;
+            }
+            return;
+        }
+        for (int direction : new int[] {1, -1}) {
+            int[] adjacent = rawAdjacentChannelLocation(currentGroupIndex, currentChannelIndex, direction);
+            if (adjacent == null) continue;
+            Channel channel = ChannelCatalog.GROUPS[adjacent[0]].channels[adjacent[1]];
+            if (!needsWebBrowserWarmup(channel)) continue;
+            legacyBrowserWarmupRequested = webSourceView.warmUpLegacyBrowser();
+            break;
+        }
+    }
+
+    private boolean needsWebBrowserWarmup(Channel channel) {
+        String source = channel.sourceUrl(0);
+        String page = webViewPage(source);
+        return page != null && CnrRadioSource.stationId(page) == null && !CjsPluginRuntime.supportsSite(page)
+                && extractYangshipinPid(source) == null && extractCctvWebChannel(source) == null;
     }
 
     private void startChannel(int index) {
@@ -7491,7 +7579,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 () -> startChannel(index, archive, archiveUrl, freshYangshipin))) return;
         // A plugin download may finish while the new selection waits to draw.
         pendingCjsChannelIndex = -1;
-        concealIncomingChannel(playRequestId + 1);
+        Channel[] channels = currentGroup().channels;
+        Channel target = openingQuickChannel ? quickChannel
+                : channels.length == 0 ? null : channels[ChannelCatalog.wrapIndex(channels, index)];
+        final boolean clearFrame = clearsRetainedFrame(target);
+        final int presentationRequest = playRequestId + 1;
+        concealIncomingChannel(presentationRequest, clearFrame);
         final int intent = ++profileSwitchIntent;
         final boolean quickIntent = openingQuickChannel;
         Runnable begin = () -> {
@@ -7508,8 +7601,26 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             if (intent != profileSwitchIntent || isFinishing()) return;
             if (webSourceView == null || !webSourceView.flushSharedProfile(begin)) begin.run();
         };
-        // Visibility changes only become pixels after this callback returns.
-        // Draw the cover before profile IPC, plugin work or decoder retirement.
+        if (!clearFrame) {
+            if (webSourceView != null && webSourceView.canAnimateChannelSwipe()
+                    && (webLastFrame == null || !webLastFrame.active())) {
+                ensureWebLastFrame();
+                webLastFrame.captureForSwitch(() -> {
+                    if (intent != profileSwitchIntent || isFinishing()) return;
+                    concealIncomingChannel(presentationRequest, false);
+                    flush.run();
+                });
+            } else if (canCaptureLiveSwitchFrame(target, archive)) {
+                ensureWebLastFrame();
+                webLastFrame.captureForSwitch(videoView, () -> {
+                    if (intent != profileSwitchIntent || isFinishing()) return;
+                    concealIncomingChannel(presentationRequest, false);
+                    flush.run();
+                });
+            } else flush.run();
+            return;
+        }
+        // Paint the cleared output before entering a plugin's own player page.
         if (root == null || !windowContentActive || !root.isShown()) { flush.run(); return; }
         class DrawGate implements android.view.ViewTreeObserver.OnPreDrawListener, Runnable {
             @Override public boolean onPreDraw() {
@@ -7534,6 +7645,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
     private void startChannelAfterProfile(int index, EpgManager.Program archive, String archiveUrl,
             boolean freshYangshipin) {
+        PlaybackDeviceStatus.isNetworkDisconnected(this);
         litePreparseRequest=-1;if(liteWebPreloader!=null)liteWebPreloader.cancelPending();
         if(channelHealth!=null)channelHealth.pause();healthStableAt=0;healthPosition=-1;healthNeighborRequest=-1;
         if (archive == null && holdNativeFrameForWebTarget(index,
@@ -7547,6 +7659,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if(preparedCatchupProxy!=null&&(archive==null||preparedCatchupRequest!=playRequestId+1)){
             closePreparedCatchupProxy();
         }
+        final boolean directArchive = archive != null && (isDirectHttpMediaSource(archiveUrl)
+                || preparedCatchupScript != null && preparedCatchupScript.media.directDataSource);
         if (pendingCjsInstallRetry != null) {
             root.removeCallbacks(pendingCjsInstallRetry);
             pendingCjsInstallRetry = null;
@@ -7657,8 +7771,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         continuousHttpRefreshScheduledRequest = -1;
         freshYangshipinRequestId = freshYangshipin ? requestId : -1;
         if (jarChannelRuntime != null) jarChannelRuntime.close();
+        preparedPluginVideoOutput = null;
         beginChannelSwitchTiming(requestId, pendingPluginTimingMs > 0 ? pendingPluginTimingStart : switchStartedAt);
-        concealIncomingChannel(requestId);
+        concealIncomingChannel(requestId, clearsRetainedFrame(channel));
 
         if (channelSwitchAnimating
                 && (channelSwitchDirectionY != 0f || channelSwitchDirectionX != 0f)) {
@@ -7667,26 +7782,43 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         // Resolve only this selection, including list/remote switches. Apply the
         // result after player release and proxy retirement; never touch the old
         // session's crypto context while its last requests can still be running.
-        final boolean earlyAllowed = archive == null && activeCjsSource == null
-                && !(channel == quickChannel && quickMediaFile != null);
-        final String earlyCjsPage = earlyAllowed ? selectedCjsPage(channel, source) : null;
-        final Channel earlyResolver = earlyAllowed && earlyCjsPage == null
+        final boolean earlyAllowed = archive == null && !(channel == quickChannel && quickMediaFile != null);
+        final boolean systemPlayerReleasing = player instanceof AndroidMediaPlayer;
+        final String earlyCjsPage = earlyAllowed && (activeCjsSource == null || !systemPlayerReleasing)
+                ? selectedCjsPage(channel, source) : null;
+        final String configured = earlyAllowed && source == ChannelCatalog.SOURCE_CUSTOM
+                ? configuredPlaybackUrl(channel) : null;
+        final boolean nativeTransport = isNativeStreamingSource(configured);
+        final boolean earlyKu9 = earlyCjsPage == null && Ku9ScriptResolver.isKu9Source(configured)
+                && !Ku9Python.matches(configured) && !systemPlayerReleasing;
+        final Channel earlyResolver = earlyAllowed && earlyCjsPage == null && !earlyKu9 && activeCjsSource == null
                 ? swipeYangshipinTarget(channel, source) : null;
-        final ChannelPreparationGate earlyPreparation = earlyResolver != null || earlyCjsPage != null
+        final ChannelPreparationGate earlyPreparation = earlyResolver != null || earlyCjsPage != null || earlyKu9
                 ? new ChannelPreparationGate() : null;
-        if (earlyPreparation != null) {
-            logChannelSwitchStage(requestId, "resolve-begin");
-            if (earlyCjsPage != null) resolveCjsSite(channel, earlyCjsPage, requestId, earlyPreparation);
-            else resolveYangshipinUrl(earlyResolver, channel, requestId, earlyPreparation);
-        }
         playerStartRetryCount = 0;
         legacyHardwareRetryRequestId = -1;
         clearPendingPlayer();
         releasePlayer(true);
+        if (archive == null && !isWebViewSource(configured) && !isAudioArtworkChannel(channel, currentSourceIndex)) {
+            stageLegacyChannelOutput();
+        }
         stallRecoveryRequestId = -1;
         resetVideoLayout();
-        showLoading(channel.name, source == ChannelCatalog.SOURCE_CUSTOM
-                ? customSourceStatus("正在连接") : "正在准备直播");
+        String loadingStatus = earlyKu9 ? customSourceStatus("正在解析酷9源")
+                : earlyCjsPage != null ? customSourceStatus("正在解析站点视频源")
+                : source == ChannelCatalog.SOURCE_CUSTOM ? customSourceStatus("正在连接") : "正在准备直播";
+        showLoading(channel.name, loadingStatus);
+        if (earlyPreparation != null) {
+            logChannelSwitchStage(requestId, "resolve-begin");
+            if (earlyKu9) {
+                if (cjsSiteResolver != null) cjsSiteResolver.cancel();
+                if (channelNetworkWarmup != null) channelNetworkWarmup.foreground(configured);
+                resolveKu9Source(channel, configured, requestId, earlyPreparation);
+            } else if (earlyCjsPage != null) {
+                if (!systemPlayerReleasing && ku9ScriptResolver != null) ku9ScriptResolver.cancel();
+                resolveCjsSite(channel, earlyCjsPage, requestId, earlyPreparation);
+            } else resolveYangshipinUrl(earlyResolver, channel, requestId, earlyPreparation);
+        }
         if (!freshYangshipin && !refreshingHttpSource
                 && source == ChannelCatalog.SOURCE_CUSTOM && channel.sourceCount() > 1) {
             scheduleCustomSourceTimeout(channel, requestId);
@@ -7696,12 +7828,13 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 if (requestId != playRequestId || isFinishing()) return;
                 pendingChannelSetupAfterRelease = null;
                 logChannelSwitchStage(requestId, "proxy-reset-begin");
-                retireProxiesForChannelSwitch(requestId, () -> {
+                retireProxiesForChannelSwitch(requestId, nativeTransport, () -> {
                     try {
                         // Keep the outgoing HLS proxy alive until MediaPlayer.release()
                         // stops the old LiveSession. Closing it first makes Android
                         // 4.0 retry the dead loopback connection for tens of seconds.
-                        resetProxyForChannelSwitch();
+                        if (nativeTransport) proxyStatefulCmgSource = false;
+                        else resetProxyForChannelSwitch();
                         logChannelSwitchStage(requestId, "proxy-ready");
                     } catch (IOException error) {
                         AppLog.e(TAG, "Unable to reset proxy for channel switch", error);
@@ -7720,7 +7853,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         startResolvedPlayer(channel, channel.url, false);
                     } else if(archive!=null){
                         updateLoadingStatus("正在加载回看节目");
-                        startResolvedPlayer(channel,archiveUrl,isDirectHttpMediaSource(archiveUrl));
+                        startResolvedPlayer(channel,archiveUrl,directArchive);
                     } else if (source == ChannelCatalog.SOURCE_CCTV_WEB
                             || source == ChannelCatalog.SOURCE_CUSTOM) {
                         resolveFallbackUrl(channel, requestId);
@@ -7755,6 +7888,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         beginChannelSwitchTiming(requestId, switchStartedAt);
         // This path deliberately retains the same sender/decoder session.
         concealedVideoRequestId = -1;
+        retireRetainedChannelOutput();
         if (webLastFrame != null) webLastFrame.clear();
         abortChannelSwitchAnimation();
         videoView.setFrameCovered(false);
@@ -8418,14 +8552,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private boolean isDeviceNetworkDisconnected() {
-        try {
-            android.net.ConnectivityManager connectivity = (android.net.ConnectivityManager)
-                    getSystemService(CONNECTIVITY_SERVICE);
-            if (connectivity == null) return false;
-            android.net.NetworkInfo network = connectivity.getActiveNetworkInfo();
-            return network == null || !network.isConnected();
-        } catch (RuntimeException ignored) { }
-        return false;
+        return PlaybackDeviceStatus.isNetworkDisconnected(this);
     }
 
     private boolean fallbackMissingSystemSource(Channel channel,int what){
@@ -8686,14 +8813,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         int largeMemoryClassMb = manager == null ? 0 : manager.getLargeMemoryClass();
         boolean systemLowRam = Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                 && manager != null && manager.isLowRamDevice();
-        ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
-        if (manager != null) manager.getMemoryInfo(memoryInfo);
         // Decoded UHD reference frames can exhaust sub-1-GiB devices even with
         // two decoder threads. Hardware playback keeps its normal capability.
         boolean legacyLowMemory = Build.VERSION.SDK_INT <= Build.VERSION_CODES.KITKAT;
-        maxSoftwareVideoPixels = (systemLowRam || legacyLowMemory)
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN && memoryInfo.totalMem > 0
-                && memoryInfo.totalMem < 1024L * 1024L * 1024L ? 1920 * 1080 : 0;
+        limitSoftwareVideoPixels = (systemLowRam || legacyLowMemory)
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN;
+        if (legacyLowMemory || limitSoftwareVideoPixels) PlaybackDeviceStatus.memory(this);
         lowResourceDevice = legacyLowMemory
                 || systemLowRam
                 || "mt6580".equalsIgnoreCase(Build.HARDWARE)
@@ -8710,13 +8835,20 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         || activeEmbeddedYangshipinResolver);
     }
 
-    private void retireProxiesForChannelSwitch(final int requestId, final Runnable ready) {
+    private void retireProxiesForChannelSwitch(final int requestId, boolean nativeTransport, final Runnable ready) {
         HlsProxyServer previous = proxy;
         boolean previousStateful = proxyStatefulCmgSource;
         proxy = null;
         final HlsProxyServer retired=previous;
         final boolean closeStateful=previousStateful;
         final boolean resetCmg=nextProxyUsesCmgSession() || previousStateful && retired!=null;
+        if (nativeTransport && !resetCmg) {
+            // The new socket is owned by the player. It can open while the old
+            // HTTP session and its per-channel cache are being retired.
+            if (retired != null) PROXY_SWITCH_WORKER.execute(retired::closeAsync);
+            ready.run();
+            return;
+        }
         // Old stateful decryptors must finish before the next session starts, but
         // cancellation, HTTP disconnect and the shared decrypt lock can take seconds.
         // Serialize that handoff off the UI thread; obsolete selections still retire
@@ -8736,7 +8868,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private void resetProxyForChannelSwitch() throws IOException {
         boolean statefulCmgSource=nextProxyUsesCmgSession();
         HlsProxyServer staged=catchupProgram!=null&&preparedCatchupRequest==playRequestId?preparedCatchupProxy:null;
+        if (staged == null) closePreparedCatchupProxy();
+        PreparedCatchupScript archiveScript = staged == null ? null : preparedCatchupScript;
         preparedCatchupProxy=null;preparedCatchupRequest=-1;
+        preparedCatchupScript=null;
         final HlsProxyServer next = staged!=null?staged:new HlsProxyServer(
                 this, statefulCmgSource, lowResourceDevice,
                 h264SpsCompatibility, cctvLiveEdgeHoldBackSegments(),
@@ -8744,8 +8879,13 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 playbackResolutionMode(),
                 cctvStartupDownloadSegments(), cctvStartupDecryptSegments(),
                 genericStartupPrefetchSegments());
-        next.setContinuousTsMode(continuousTsEnabled && catchupProgram==null);
+        next.setContinuousTsMode(useContinuousTs() && catchupProgram == null);
         if(catchupProgram!=null){
+            if (ku9ScriptResolver != null) ku9ScriptResolver.cancel();
+            if (archiveScript != null) {
+                ku9ScriptResolver = archiveScript.resolver;
+                applyKu9PlaybackHeaders(next, archiveScript.media);
+            }
             catchupTimeVerified=next.catchupTimeVerified();
             final int request=playRequestId;final Channel channel=currentChannel();
             IptvCatchup spec=channel.catchupFor(currentSourceIndex);
@@ -8821,13 +8961,14 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private String selectedCjsPage(Channel channel, int source) {
         if (source == ChannelCatalog.SOURCE_CCTV_WEB)
             return channel.streamId == null ? null : "https://tv.cctv.com/live/" + channel.streamId + "/";
-        if (source != ChannelCatalog.SOURCE_CUSTOM || activeCjsSource != null) return null;
+        if (source != ChannelCatalog.SOURCE_CUSTOM) return null;
         String configured = configuredPlaybackUrl(channel);
         if (!isWebViewSource(configured)) return null;
         String page = webViewPage(configured);
         Channel cctv = extractCctvWebChannel(configured);
         if (cctv != null) return "https://tv.cctv.com/live/" + cctv.streamId + "/";
-        if (page != null && extractYangshipinPid(configured) != null
+        if (page != null && (activeCjsSource != null && CnrRadioSource.stationId(page) == null
+                || extractYangshipinPid(configured) != null)
                 && CjsPluginRuntime.supportsSite(page)) return page;
         return null;
     }
@@ -9119,28 +9260,43 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             return;
         }
         if (JarChannelSource.matches(configuredUrl)) {
+            concealIncomingChannel(requestId, true);
             lastJarBackPressedAt = 0L;
             if (ku9ScriptResolver != null) ku9ScriptResolver.cancel();
             if (cjsSiteResolver != null) cjsSiteResolver.cancel();
             updateLoadingStatus("正在加载 JAR 频道");
             jarChannelRuntime.open(configuredUrl, new JarChannelRuntime.Callback() {
-                public boolean current() { return requestId == playRequestId; }
+                public boolean current() { return ownsChannelPresentation(requestId); }
                 public void ready() {
+                    // The plugin draws its own page without a frame from the host decoder.
+                    if (webLastFrame != null) webLastFrame.clear();
+                    if (personalBackground != null) personalBackground.finishStartup();
+                    if (jarChannelRuntime.showsNativePage()) cancelCustomSourceTimeout();
                     hideLoading(); abortChannelSwitchAnimation();
                     webChannelInfo.cancel();
                     channelBar.removeCallbacks(hideChannelBar);
                     channelBar.setVisibility(View.GONE);
                 }
                 public void configureBrowser(android.webkit.WebView web) { }
+                public void prepareVod() {
+                    if (!ownsChannelPresentation(requestId)) return;
+                    preparePluginVideoOutput();
+                    showLoading(channel.name, "正在解析播放地址");
+                }
                 public void play(String url) {
+                    if (!ownsChannelPresentation(requestId)) return;
+                    concealIncomingChannel(requestId, true);
                     android.net.Uri media = android.net.Uri.parse(url == null ? "" : url);
                     if (!("http".equals(media.getScheme()) || "https".equals(media.getScheme()))
                             || media.getHost() == null || JarChannelSource.matches(url)) {
                         status("插件返回的音频地址无效"); return;
                     }
+                    preparedPluginVideoOutput = null;
                     startResolvedPlayer(channel, url, true);
                 }
                 public void playVod(String url, JSONObject headers) {
+                    if (!ownsChannelPresentation(requestId)) return;
+                    preparePluginVideoOutput();
                     if (okhttp3.HttpUrl.parse(url) == null) {
                         if (returnFromFailedJarPlayback("插件返回的播放地址无效")) return;
                         if (jarChannelRuntime.resumeFromVod()) stopPluginVod();
@@ -9168,14 +9324,16 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     webStreamHeaders = playerHeaders.length() == 0 ? null : playerHeaders.toString();
                     if (proxy != null) proxy.setWebRequestHeaders(null, null, null, true, false,
                             java.util.Collections.emptyMap(), mediaHeaders);
+                    preparedPluginVideoOutput = null;
                     startResolvedPlayer(channel, url, !HttpStreamResolver.isExplicitHlsUrl(url));
                 }
                 public void stopVod() { stopPluginVod(); }
                 public void status(String message) {
+                    if (!jarChannelRuntime.visible() && webLastFrame != null) webLastFrame.clear();
                     hideLoading(); abortChannelSwitchAnimation(); showPlaybackNotice(message);
                 }
             });
-            hideLoading(); abortChannelSwitchAnimation();
+            abortChannelSwitchAnimation();
             return;
         }
         if (RemoteCatalogClient.isRemoteSource(configuredUrl)) {
@@ -9233,7 +9391,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             return;
         }
         if (Ku9ScriptResolver.isKu9Source(configuredUrl)) {
-            resolveKu9Source(channel, configuredUrl, requestId);
+            resolveKu9Source(channel, configuredUrl, requestId, null);
             return;
         }
         if (!directCustomSource) {
@@ -9251,8 +9409,17 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             // Local uploads are media files, never HTTP/HLS proxy requests.
             startResolvedPlayer(channel,configuredUrl,true);return;
         }
+        if (directCustomSource && useLegacyDash(configuredUrl)) {
+            startResolvedPlayer(channel, configuredUrl, false);
+            return;
+        }
         if (directCustomSource && HttpStreamResolver.isExplicitHlsUrl(configuredUrl)
                 && directHlsFallbackRequestId != requestId) {
+            startResolvedPlayer(channel, configuredUrl, false);
+            return;
+        }
+        if (directCustomSource && isNativeStreamingSource(configuredUrl)) {
+            continuousHttpSourceRequestId = -1;
             startResolvedPlayer(channel, configuredUrl, false);
             return;
         }
@@ -9260,6 +9427,11 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 && directAudioFallbackRequestId != requestId) {
             // The player follows redirects and opens the audio itself. Avoid a
             // separate GET/TLS handshake before connecting to the same station.
+            startResolvedPlayer(channel, configuredUrl, true);
+            return;
+        }
+        if (directCustomSource && isVideoFilePath(httpMediaPath(configuredUrl))
+                && directVideoFileFallbackRequestId != requestId) {
             startResolvedPlayer(channel, configuredUrl, true);
             return;
         }
@@ -9427,43 +9599,42 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private void resolveKu9Source(final Channel channel, String configuredUrl,
-            final int requestId) {
-        updateLoadingStatus("正在执行酷9源脚本");
-        showChannelBar(channel.name, customSourceStatus("正在解析酷9源"));
+            final int requestId, final ChannelPreparationGate gate) {
+        if (gate == null) showChannelBar(channel.name, customSourceStatus("正在解析酷9源"));
         Ku9ScriptResolver.Callback callback = new Ku9ScriptResolver.Callback() {
+                    private boolean mediaStarted;
+
                     @Override
                     public void onResolved(int resolvedRequestId,
                             Ku9ScriptResolver.Result result) {
-                        if (resolvedRequestId != playRequestId) {
+                        if (!ownsChannelPresentation(resolvedRequestId)) {
                             return;
                         }
+                        // A refreshed playlist may supersede the first result while the old proxy retires.
+                        if (gate != null && gate.defer(() -> onResolved(resolvedRequestId, result))) return;
                         if (result.webViewUrl.length() > 0) {
                             openWebSource(channel, "webview://" + result.webViewUrl,
                                     resolvedRequestId, result.pageScript);
                             return;
                         }
-                        if (proxy != null) {
-                            proxy.setWebRequestHeaders(result.referer, result.userAgent, result.cookies,
-                                    result.noReferer, result.http1, result.signedHeaders, result.mediaHeaders);
-                        }
-                        webStreamHeaders = buildWebStreamHeaders(result.referer,
-                                result.userAgent, result.cookies);
-                        for (java.util.Map.Entry<String, String> header : result.mediaHeaders.entrySet())
-                            webStreamHeaders = (webStreamHeaders == null ? "" : webStreamHeaders)
-                                    + header.getKey() + ": " + header.getValue() + "\r\n";
-                        if (result.playlistRefresh) return;
+                        applyKu9PlaybackHeaders(proxy, result);
+                        if (result.playlistRefresh && mediaStarted) return;
+                        mediaStarted = true;
                         startResolvedPlayer(channel, result.url, result.directDataSource);
                     }
 
                     @Override
                     public void onFailed(int failedRequestId, String reason) {
-                        if (failedRequestId != playRequestId) {
+                        if (!ownsChannelPresentation(failedRequestId)) {
                             return;
                         }
+                        if (gate != null && gate.defer(() -> onFailed(failedRequestId, reason))) return;
                         if(retryWarmedSource(failedRequestId))return;
                         abortChannelSwitchAnimation();
+                        String message = TextUtils.isEmpty(reason) ? "酷9源解析失败" : reason;
+                        recordLoadError(message);
                         hideLoading();
-                        showChannelBar(channel.name, reason);
+                        showChannelBar(channel.name, message);
                     }
                 };
         ChannelNetworkWarmup.Ku9Lease lease=channelNetworkWarmup==null?null:channelNetworkWarmup.takeKu9(configuredUrl,requestId,callback);
@@ -9474,6 +9645,21 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }else ku9ScriptResolver.resolve(requestId,channel.name,configuredUrl,callback);
     }
 
+    private void applyKu9PlaybackHeaders(HlsProxyServer target, Ku9ScriptResolver.Result result) {
+        setKu9ProxyHeaders(target, result);
+        webStreamHeaders = buildWebStreamHeaders(result.referer, result.userAgent, result.cookies);
+        for (java.util.Map.Entry<String, String> header : result.mediaHeaders.entrySet())
+            webStreamHeaders = (webStreamHeaders == null ? "" : webStreamHeaders)
+                    + header.getKey() + ": " + header.getValue() + "\r\n";
+    }
+
+    private static void setKu9ProxyHeaders(HlsProxyServer target, Ku9ScriptResolver.Result result) {
+        if (target != null) {
+            target.setWebRequestHeaders(result.referer, result.userAgent, result.cookies,
+                    result.noReferer, result.http1, result.signedHeaders, result.mediaHeaders);
+        }
+    }
+
     private void resolveCjsSite(final Channel channel, final String pageUrl,
             final int requestId) {
         resolveCjsSite(channel, pageUrl, requestId, null);
@@ -9481,12 +9667,11 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     private void resolveCjsSite(final Channel channel, final String pageUrl,
             final int requestId, final ChannelPreparationGate gate) {
-        updateLoadingStatus("正在执行在线站点插件");
-        showChannelBar(channel.name, customSourceStatus("正在解析站点视频源"));
+        if (gate == null) showChannelBar(channel.name, customSourceStatus("正在解析站点视频源"));
         CjsSiteResolver.Callback callback = new CjsSiteResolver.Callback() {
                     @Override
                     public void onResolved(int resolvedRequestId, CjsSiteResolver.Result result) {
-                        if (resolvedRequestId != playRequestId) {
+                        if (!ownsChannelPresentation(resolvedRequestId)) {
                             return;
                         }
                         logSelectedChannelUrl(resolvedRequestId);
@@ -9504,7 +9689,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
                     @Override
                     public void onFailed(int failedRequestId, String reason) {
-                        if (failedRequestId != playRequestId) {
+                        if (!ownsChannelPresentation(failedRequestId)) {
                             return;
                         }
                         if (gate != null && gate.defer(() -> onFailed(failedRequestId, reason))) return;
@@ -9552,6 +9737,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         logSelectedChannelUrl(playRequestId);
         logChannelSwitchStage(playRequestId, "url-resolved");
         receiverCastTransport = sanitizeRtspTransport(castTransport);
+        if (useLegacyDash(streamUrl)) {
+            startResolvedPlayerNow(channel, streamUrl, false, true);
+            return;
+        }
         if (isNtVCastSource(streamUrl)) {
             dismissWebNavigationChannelBar();
             try {
@@ -9569,6 +9758,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (!directHttpMedia && proxy != null
                 && (HttpStreamResolver.isExplicitHlsUrl(streamUrl) || proxy.knowsHlsPlaylist(streamUrl))
                 && !HlsProxyServer.needsSpecialDecrypt(streamUrl)) {
+            if (useContinuousTs() && !channel.radio && !DECODE_MODE_SOFTWARE.equals(decodeMode)) {
+                // A URL suffix does not distinguish a live playlist from a recording.
+                // Keep the fetched manifest for the player to consume on its first request.
+                prepareResolvedManifest(channel, streamUrl, false);
+                return;
+            }
             // The player's first manifest request performs the needed rewrite;
             // do not fetch/classify the same playlist before opening the player.
             if (sourceMetadataProbeNeeded() && useAndroidHlsPlayer(Build.VERSION.SDK_INT, streamUrl))
@@ -9612,7 +9807,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 runOnUiThread(()->{
                     if(channelManifestThread!=current||request!=playRequestId||proxy!=candidate||isFinishing())return;
                     channelManifestThread=null;logChannelSwitchStage(request,"segments-ready");
-                    String nativeHls = !direct && shouldTryDirectHttpHls(url)
+                    String nativeHls = !direct && !(useContinuousTs() && candidate.canStartContinuousTs(url))
+                            && shouldTryDirectHttpHls(url)
                             ? candidate.selectDirectHttpHlsUrl(ready) : null;
                     if (nativeHls != null && isResolvedHlsSource(nativeHls)) {
                         AppLog.i(TAG,"Clear HTTP HLS handed directly to IJK: " + nativeHls);
@@ -9665,6 +9861,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         } catch (IOException | IllegalArgumentException | IllegalStateException error) {
             AppLog.e(TAG, "Unable to play " + channel.name, error);
             if(retryWarmedSource(playRequestId))return;
+            if (retryVideoFileClassification(channel, streamUrl, playRequestId)) return;
             if (returnFromFailedSniffedPlayback("资源连接失败")) return;
             if (currentCatalogSource() == ChannelCatalog.SOURCE_CUSTOM) {
                 handleUnavailableSource(currentSourceFailureReason("线路连接失败"), error.toString());
@@ -9674,6 +9871,20 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             hideLoading();
             showChannelBar(channel.name, "连接失败: " + error.getMessage());
         }
+    }
+
+    private boolean retryVideoFileClassification(Channel channel, String url, int requestId) {
+        if (requestId != playRequestId || directVideoFileFallbackRequestId == requestId
+                || playbackProgressObserved || catchupProgram != null || proxy == null
+                || playingDiscoveredWebStream || currentCatalogSource() != ChannelCatalog.SOURCE_CUSTOM
+                || !isVideoFilePath(httpMediaPath(url)) || !url.equals(configuredPlaybackUrl(channel))) return false;
+        // Sites can return a page or a resolver response for a file-like URL.
+        // Preserve that path when the first real media open cannot start.
+        directVideoFileFallbackRequestId = requestId;
+        releasePlayer(true);
+        showLoading(channel.name, "正在识别媒体地址");
+        afterPlayerRelease(requestId, () -> resolveFallbackUrl(channel, requestId));
+        return true;
     }
 
     private void startPlayer(final Channel channel, final String streamUrl) throws IOException {
@@ -9757,16 +9968,21 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
     }
 
+    private boolean useContinuousTs() {
+        // Android 7's HTTP TS reader can buffer indefinitely on a live socket.
+        return continuousTsEnabled && ContinuousTsPolicy.supportsApi(Build.VERSION.SDK_INT);
+    }
+
     /** 0 = IJK, 1 = framework video, 2 = framework audio. Reconnects use the same policy. */
     private int systemPlayerMode(Channel channel, String streamUrl, boolean forceSoftwareDecode) {
         // App-to-app casting carries IJK-specific transport options.
-        if (isNtVCastSource(streamUrl)) return 0;
+        if (isNtVCastSource(streamUrl) || useLegacyDash(streamUrl)) return 0;
         if (PLAYER_ENGINE_SYSTEM.equals(playerEngine)) return channel.radio||isExplicitAudioSource(streamUrl) ? 2 : 1;
         // The framework honors document-provider descriptor offsets.
         if (streamUrl.startsWith("content://")) return channel.radio ? 2 : 1;
-        if (continuousTsEnabled && !forceSoftwareDecode && !DECODE_MODE_SOFTWARE.equals(decodeMode)
+        if (useContinuousTs() && !forceSoftwareDecode && !DECODE_MODE_SOFTWARE.equals(decodeMode)
                 && !channel.radio && catchupProgram==null && isHttpHlsSource(streamUrl)
-                && proxy!=null && !proxy.finiteMedia()) return 1;
+                && proxy!=null && proxy.canStartContinuousTs(streamUrl)) return 1;
         // Local audio needs no video Surface; Stagefright also covers PCM WAV/FLAC
         // variants absent from a trimmed native codec build. Explicit software stays IJK.
         if (channel.radio && streamUrl != null && streamUrl.startsWith("file:")
@@ -9855,6 +10071,11 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 && isHttpHlsSource(streamUrl);
     }
 
+    private static boolean useLegacyDash(String streamUrl) {
+        return Build.VERSION.SDK_INT <= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
+                && LegacyDashHls.isManifestUrl(streamUrl);
+    }
+
     private static boolean useAndroidMp3Player(int sdkInt, String streamUrl) {
         if (sdkInt > Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                 || streamUrl == null) return false;
@@ -9885,12 +10106,14 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     private void startAndroidMediaPlayer(final Channel channel, final String streamUrl,
             boolean forceSoftwareDecode, final boolean systemVideo, final long resumePositionMs) throws IOException {
+        final boolean needsVideoSurface = !isAudioOnlyPluginVod(streamUrl);
         final boolean hls = isHttpHlsSource(streamUrl);
-        final boolean legacyTs = LEGACY_TS_COMPATIBILITY_ENABLED && continuousTsEnabled
-                && hls && systemVideo && !channel.radio && catchupProgram==null
-                && Build.VERSION.SDK_INT>=14 && proxy!=null && !proxy.finiteMedia() && proxy.supportsContinuousTs();
+        final boolean legacyTs = LEGACY_TS_COMPATIBILITY_ENABLED && useContinuousTs()
+                && hls && systemVideo && !channel.radio && catchupProgram == null && proxy != null
+                && (proxy.canStartContinuousTs(streamUrl) || Build.VERSION.SDK_INT <= 15
+                && legacyHlsCompatibilityChannel == channel && !proxy.finiteMedia() && proxy.supportsContinuousTs());
         if(legacyTs)legacyHlsCompatibilityChannel=channel;
-        if (!videoView.isSurfaceReady()) {
+        if (needsVideoSurface && !videoView.isSurfaceReady()) {
             queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
             updateLoadingStatus("等待视频输出界面");
             return;
@@ -9907,7 +10130,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             if (hls && systemVideo && sourceMetadataProbeNeeded()) proxy.enableSourceVideoProbe();
         }
         resetVideoLayout();
-        if (!videoView.isSurfaceReady()) {
+        if (needsVideoSurface && !videoView.isSurfaceReady()) {
             queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
             return;
         }
@@ -9949,7 +10172,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             logChannelSwitchStage(sourceRequestId, "player-prepared");
             prepared = true;
             loadErrorRequestId = -1;
-            audioOnlyPlayback = radioChannel || !systemVideo;
+            audioOnlyPlayback = radioChannel || !systemVideo || !needsVideoSurface;
             if (audioOnlyPlayback && proxy != null) proxy.disableSourceVideoProbe();
             applyDebugInfoVisibility();
             buffering = false;
@@ -10065,8 +10288,16 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 });return true;
             }
 
-            if(sourceRequestId==playRequestId && retryWarmedSource(sourceRequestId))return true;
             if (player != mediaPlayer || sourceRequestId != playRequestId) return true;
+            if ((SystemPlaybackError.crashed(what) || what == -1010 || extra == -1010
+                    || what == 1 && extra == Integer.MIN_VALUE) && kitKatUhdPlayback()) {
+                stopForDecodeLimit(KITKAT_UHD_UNAVAILABLE);
+                return true;
+            }
+            if (retryWarmedSource(sourceRequestId)) return true;
+            if (!SystemPlaybackError.crashed(what) && !PlaybackHttpError.isForbidden(what, extra)
+                    && (proxy == null || !proxy.wasPlaybackForbidden())
+                    && retryVideoFileClassification(channel, streamUrl, sourceRequestId)) return true;
             PlaybackErrorReporting.error(sourceRequestId,"SystemPlayer","Error_"+what+"_"+extra,
                     "what="+what+"; extra="+extra+"; "+SystemPlaybackError.message(what,extra));
             if(liteWebPlayback!=null&&liteWebPlayback.finishTemporary(true))return true;
@@ -10091,9 +10322,13 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     if (!hls) androidMp3FallbackRequestId = sourceRequestId;
                     if (SystemPlaybackError.crashed(what))
                         Toast.makeText(this, lastSystemPlaybackError + "，正在恢复", Toast.LENGTH_LONG).show();
-                    if (hls && what == 1 && extra == -2147483648 && proxy != null)
-                        LegacyBackgroundMemoryRelief.afterHighResolutionPlayerError(this,
-                                proxy.sourceVideoWidth(), proxy.sourceVideoHeight());
+                    if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.KITKAT && hls && what == 1
+                            && extra == Integer.MIN_VALUE && proxy != null
+                            && proxy.sourceVideoWidth() >= 1280 && proxy.sourceVideoHeight() >= 720
+                            && decodeMemoryLow()) {
+                        stopForDecodeLimit(DECODE_MEMORY_LOW);
+                        return;
+                    }
                     recoverStalledPlayback(sourceRequestId, mediaPlayer,
                             what == android.media.MediaPlayer.MEDIA_ERROR_SERVER_DIED
                                     ? "system decoder died " + what + "/" + extra
@@ -10121,7 +10356,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     : !systemVideo && useAndroidMp3Player(Build.VERSION.SDK_INT, streamUrl)
                         ? proxy.systemPlayerMp3Url(streamUrl) : proxy.mediaUrl(streamUrl));
             showChannelBar(channel.name, "系统播放器播放中");
-            prepareSystemPlayerAfterRelease(nextPlayer, sourceRequestId);
+            prepareSystemPlayerAfterRelease(nextPlayer, sourceRequestId, needsVideoSurface);
             AppLog.i(TAG, "Android MediaPlayer " + (legacyTs ? "linear TS (HLS bypass)" : hls ? "HLS" : systemVideo ? "MP4" : "MP3")
                     + (useSystemDolbyVisionPlayer() ? " Dolby Vision passthrough codecs=" + proxy.selectedVideoCodecs() : "")
                     + " sdk=" + Build.VERSION.SDK_INT
@@ -10151,6 +10386,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     private void retryMissingVideoCodec(IjkMediaPlayer expected,Channel channel,String url,int request) {
         if(player!=expected||request!=playRequestId)return;
+        if (kitKatUhdPlayback()) {
+            stopForDecodeLimit(KITKAT_UHD_UNAVAILABLE);
+            return;
+        }
         if(!DECODE_MODE_HARDWARE.equals(decodeMode)&&missingCodecSoftwareRetryRequestId!=request){
             missingCodecSoftwareRetryRequestId=request;
             AppLog.w(TAG,"HEVC hardware unavailable; one software attempt request="+request);
@@ -10203,6 +10442,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             long elapsed=activeElapsed;
             String error=PlaybackStartupPolicy.failure(elapsed,prepared,expectedVideo,videoRenderingStarted,mime);
             if(!error.isEmpty()){
+                if (prepared && kitKatUhdPlayback()) {
+                    stopForDecodeLimit(KITKAT_UHD_UNAVAILABLE);
+                    return;
+                }
                 Throwable upstream=proxy==null?null:proxy.lastPlaybackFailure();
                 failPlayerStartup(request,expected,error,"elapsedMs="+elapsed+" prepared="+prepared
                         +" mime="+mime+" upstream="+upstream);return;
@@ -10306,8 +10549,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private void startIjkPlayer(final Channel channel, final String streamUrl,
             boolean forceSoftwareDecode, boolean directHttpMedia, int[] initialTracks,
             long initialPositionMs) throws IOException {
-
-        if (!videoView.isSurfaceReady()) {
+        // Known plugin audio may follow a video whose output has already been retired.
+        final boolean needsVideoSurface = !isAudioOnlyPluginVod(streamUrl);
+        if (needsVideoSurface && !videoView.isSurfaceReady()) {
             queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
             updateLoadingStatus("等待视频输出界面");
             AppLog.i(TAG, "Deferring player until Surface is ready channel=" + channel.name);
@@ -10409,7 +10653,18 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         // Automatic codec fallback also uses these options. Frame threading on
         // low-RAM devices otherwise retains several extra full-resolution frames.
         if (lowResourceDevice) nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "threads", 2);
-        nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "ntv-max-software-pixels", maxSoftwareVideoPixels);
+        long totalMemory = PlaybackDeviceStatus.totalMemoryBytes();
+        final boolean legacySoftwareVideo = Build.VERSION.SDK_INT <= 15 && softwareDecode && !radioChannel;
+        final boolean kitKat = Build.VERSION.SDK_INT == Build.VERSION_CODES.KITKAT;
+        int maxSoftwarePixels = kitKat ? UHD_SOFTWARE_LIMIT : 0;
+        if (legacySoftwareVideo) maxSoftwarePixels = LEGACY_SOFTWARE_PIXELS;
+        else if (limitSoftwareVideoPixels && totalMemory > 0 && totalMemory < 1024L * 1024L * 1024L)
+            maxSoftwarePixels = kitKat ? LEGACY_SOFTWARE_PIXELS : 1920 * 1080;
+        nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "ntv-max-software-pixels", maxSoftwarePixels);
+        // Also bound decoder allocations after a live stream changes resolution.
+        if (legacySoftwareVideo || kitKat && softwareDecode && !radioChannel) {
+            nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_CODEC, "max_pixels", maxSoftwarePixels);
+        }
         nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "ntv-mtk-avc-fields",
                 "mt6580".equalsIgnoreCase(Build.HARDWARE) ? 1 : 0);
         if (Build.VERSION.SDK_INT >= 17) NativeHdrOutput.initialize(this, videoView);
@@ -10446,6 +10701,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 softwareDecode ? 0 : 1);
         if (Build.VERSION.SDK_INT >= 21) DolbyAudioOutput.initialize(this);
         nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "ntv-audio-passthrough", 1);
+        final boolean allowAutomaticMpeg2Software = DECODE_MODE_AUTO.equals(decodeMode);
+        final java.util.concurrent.atomic.AtomicBoolean mpeg2SoftwareFallback =
+                new java.util.concurrent.atomic.AtomicBoolean();
         if (!softwareDecode) {
             nextPlayer.setOnMediaCodecSelectListener(
                     new IjkMediaPlayer.OnMediaCodecSelectListener() {
@@ -10453,6 +10711,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         public String onMediaCodecSelect(IMediaPlayer mediaPlayer,
                                 String mimeType, int profile, int level) {
                             if (player != nextPlayer || sourceRequestId != playRequestId) return null;
+                            mpeg2SoftwareFallback.set(allowAutomaticMpeg2Software
+                                    && "video/mpeg2".equalsIgnoreCase(mimeType));
                             if ("video/dolby-vision".equalsIgnoreCase(mimeType)) {
                                 return DolbyVisionSupport.selectDecoder(profile, level);
                             }
@@ -10473,7 +10733,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                             }
                             AppLog.i(TAG, "Default MediaCodec=" + selected + " mime=" + mimeType
                                     + " profile=" + profile + " level=" + level);
-                            if (selected == null && canFallbackToSystemCodec(channel, streamUrl, softwareDecode)) {
+                            if (selected == null && !mpeg2SoftwareFallback.get()
+                                    && canFallbackToSystemCodec(channel, streamUrl, softwareDecode)) {
                                 channelBar.post(() -> fallbackToSystemCodec(nextPlayer, channel,
                                         streamUrl, sourceRequestId, softwareDecode, initialPositionMs,
                                         "no decoder for " + mimeType));
@@ -10515,6 +10776,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "ntv-trace-latency",
                 BuildConfig.DEBUG && BuildConfig.CAST_LATENCY_TRACE ? 1 : 0);
         final boolean remoteCatalogPlayback = isRemoteCatalogPlayback();
+        final boolean nativeTransport = isNativeStreamingSource(streamUrl);
         final boolean cctvSource = isActiveCctvWebSource();
         final boolean yangshipinSource = activeEmbeddedYangshipinResolver
                 || proxyStatefulCmgSource && channel.yangshipinPid != null;
@@ -10531,13 +10793,18 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         final boolean proxyControlledLive = !directLiveHls && proxy != null && (cctvSource || yangshipinSource
                 || genericLiveHls && proxy.buffersGenericLiveMedia()
                 && (LIVE_DELAY_LOW.equals(liveDelayMode) || LIVE_DELAY_AUTO.equals(liveDelayMode)));
+        final boolean legacyRtspTcp = Build.VERSION.SDK_INT <= Build.VERSION_CODES.KITKAT
+                && !realtimeCastSource && isRtspSource(streamUrl) && RTSP_TRANSPORT_TCP.equals(rtspTransport);
         // CMG/H5E now deliver clear PES units before the TS download/decrypt ends.
         // A published playlist is therefore not a completed A/V reserve. Keep
         // IJK's bounded refill recovery enabled, otherwise every delivery gap
         // drains AudioTrack and resumes immediately with another tiny packet.
         // The short broadcast first-water mark below still bounds startup delay.
+        // Legacy RTSP/TCP can deliver decoded frames without reliable packet
+        // durations. Let the bounded queue and presentation clocks handle it.
         nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "packet-buffering",
-                realtimeCastSource || virtualMseSource || proxyControlledLive && !broadcastProbe ? 0 : 1);
+                realtimeCastSource || virtualMseSource || legacyRtspTcp
+                        || proxyControlledLive && !broadcastProbe ? 0 : 1);
         // Native demux verifies ENDLIST/duration before changing buffering;
         // live HLS and realtime casting retain their existing latency profile.
         final boolean compactPluginVod = lowResourceDevice && jarChannelRuntime != null && jarChannelRuntime.playingVod();
@@ -10565,7 +10832,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         : finiteHls ? 360
                         : cctvSource || genericLiveHls ? liveIjkMinFrames()
                         : (bufferedHttpMedia ? 360 : 60));
-        if (compactPluginVod || bufferedHttpMedia || cctvSource || genericLiveHls) {
+        if (legacySoftwareVideo || compactPluginVod || bufferedHttpMedia || cctvSource || genericLiveHls) {
             int bufferMiB = liveRadioStartup ? 2 : compactPluginVod ? 4 : lowResourceDevice
                     ? (cctvSource || genericLiveHls ? (finiteHls ? 15 : 8) : 8)
                     : LIVE_DELAY_STABLE.equals(liveDelayMode) && (cctvSource || genericLiveHls) ? 64 : 48;
@@ -10574,6 +10841,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             // First-frame watermarks and refill recovery are independent.
             // Other ABI packages may still carry the upstream native limit.
             if (!IjkStreamMetrics.extendedMetricsAvailable(nextPlayer)) bufferMiB = Math.min(bufferMiB, 15);
+            if (legacySoftwareVideo) bufferMiB = Math.min(bufferMiB, 4);
             nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER,
                     "max-buffer-size", bufferMiB * 1024 * 1024);
         }
@@ -10594,6 +10862,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 realtimeCastSource ? 100
                         : compactPluginVod ? 500
                         : liveRadioStartup ? 500
+                        : nativeTransport ? 1000
                         : remoteCatalogPlayback ? 800
                         : finiteHls ? 500
                         : broadcastStartup ? (LIVE_DELAY_LOW.equals(liveDelayMode) || LIVE_DELAY_AUTO.equals(liveDelayMode) ? 250 : 1000)
@@ -10646,7 +10915,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         boolean genericThirdPartySource = customSource && !cctvSource && !yangshipinSource
                 && !realtimeCastSource && !remoteCatalogPlayback;
-        if (bufferedHttpMedia || broadcastStartup) {
+        if (bufferedHttpMedia || broadcastStartup || nativeTransport && !realtimeCastSource) {
             // IJK defaults scan_all_pmts to 1, which keeps TS discovery running
             // for the entire analysis budget even after every PAT program has
             // its PMT and codec parameters. FFmpeg's normal mode still waits for
@@ -10684,6 +10953,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             // Plain RTP/UDP sources can deliver a complete IDR in one burst;
             // FFmpeg's small default socket queue loses packets while decoding.
             nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "buffer_size", 1024 * 1024);
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.N_MR1
+                    && streamUrl.regionMatches(true, 0, "rtp://", 0, 6)) {
+                // Cap frame-rate sampling for raw RTP. Track discovery retains
+                // its full byte and time budgets for late audio or codec headers.
+                nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "fpsprobesize", 12);
+            }
         }
         if (virtualMseSource) {
             // This owned relay publishes only after the initialization and all
@@ -10726,20 +11001,30 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (isResolvedHlsSource(streamUrl))
             nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "live_start_index", liveStartIndex);
 
-        if (!videoView.isSurfaceReady()) {
-            queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
-            nextPlayer.release();
-            player = null;
-            return;
+        if (needsVideoSurface) {
+            if (!videoView.isSurfaceReady()) {
+                queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
+                nextPlayer.release();
+                player = null;
+                return;
+            }
+            SurfaceHolder holder = videoView.getVideoSurfaceHolder();
+            if (holder != null) nextPlayer.setDisplay(holder);
+            else nextPlayer.setSurface(videoView.getVideoSurface());
         }
-        SurfaceHolder videoSurfaceHolder = videoView.getVideoSurfaceHolder();
-        if (videoSurfaceHolder != null) nextPlayer.setDisplay(videoSurfaceHolder);
-        else nextPlayer.setSurface(videoView.getVideoSurface());
         nextPlayer.setOnVideoSizeChangedListener(new IMediaPlayer.OnVideoSizeChangedListener() {
             @Override
             public void onVideoSizeChanged(IMediaPlayer mediaPlayer, int width, int height,
                     int sarNum, int sarDen) {
                 if (player != mediaPlayer || sourceRequestId!=playRequestId) {
+                    return;
+                }
+                if (legacySoftwareVideo && (long) width * height > LEGACY_SOFTWARE_PIXELS) {
+                    stopForDecodeLimit(LEGACY_SOFTWARE_LIMIT);
+                    return;
+                }
+                if (kitKat && softwareDecode && isUhdSize(width, height)) {
+                    stopForDecodeLimit(KITKAT_UHD_UNAVAILABLE);
                     return;
                 }
                 // Size and SAR are queued separately before onPrepared. That
@@ -10783,7 +11068,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 if(!softwareDecode&&missingHardwareCodecRequestId==sourceRequestId){
                     retryMissingVideoCodec(nextPlayer,channel,streamUrl,sourceRequestId);return;
                 }
-                if (!audioOnlyPlayback && !softwareDecode
+                // IJK already has an MPEG-2 software decoder. Old devices
+                // without an MPEG-2 MediaCodec can keep that working pipeline.
+                if (!audioOnlyPlayback && !softwareDecode && !mpeg2SoftwareFallback.get()
                         && nextPlayer.getVideoDecoder() == IjkMediaPlayer.FFP_PROPV_DECODER_AVCODEC
                         && fallbackToSystemCodec(nextPlayer, channel, streamUrl, sourceRequestId,
                                 softwareDecode, initialPositionMs, "IJK could not open hardware decoder")) return;
@@ -10791,7 +11078,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 // On API 16-19 an unexpected hardware failure still requires
                 // selecting software explicitly. API 14-15 starts in software.
                 if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.KITKAT && !audioOnlyPlayback
-                        && !softwareDecode
+                        && !softwareDecode && !mpeg2SoftwareFallback.get()
                         && nextPlayer.getVideoDecoder() == IjkMediaPlayer.FFP_PROPV_DECODER_AVCODEC) {
                     releasePlayer(true);
                     hideLoading();
@@ -11038,7 +11325,18 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             @Override
             public boolean onError(IMediaPlayer mediaPlayer, int what, int extra) {
                 if (sourceRequestId == playRequestId && player == mediaPlayer) {
+                    boolean tooLarge = extra == -20002 || what == -20002;
+                    boolean outOfMemory = extra == -12 || what == -12;
+                    if ((legacySoftwareVideo || kitKat) && (tooLarge || outOfMemory)) {
+                        stopForDecodeLimit(outOfMemory ? DECODE_MEMORY_LOW
+                                : kitKatUhdPlayback() ? KITKAT_UHD_UNAVAILABLE : LEGACY_SOFTWARE_LIMIT);
+                        return true;
+                    }
                     if(retryWarmedSource(sourceRequestId))return true;
+                    if (what != -20001 && extra != -20001 && what != -20002 && extra != -20002
+                            && !nativeForbidden.get() && !PlaybackHttpError.isForbidden(what, extra)
+                            && (proxy == null || !proxy.wasPlaybackForbidden())
+                            && retryVideoFileClassification(channel, streamUrl, sourceRequestId)) return true;
                     PlaybackErrorReporting.error(sourceRequestId,"IJK","Error_"+what+"_"+extra,
                             "what="+what+"; extra="+extra);
                     recordLoadError("媒体加载失败（"+what+"/"+extra+"），请重试或切换线路");
@@ -11200,19 +11498,27 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         // Pin the current rendition during handoff: sequence numbers need not
         // align between different variants selected from a master playlist.
+        boolean legacyDash = useLegacyDash(streamUrl);
         if (localDataSource) nextPlayer.setDataSource(this, Uri.parse(streamUrl));
+        else if (legacyDash) {
+            if (proxy == null) throw new IOException("DASH 媒体代理不可用");
+            nextPlayer.setDataSource(proxy.legacyDashUrl(streamUrl));
+        }
         else nextPlayer.setDataSource(handoffPlaylist != null && proxy != null
                     ? proxy.playerHlsUrl(handoffPlaylist) : directDataSource ? streamUrl
                     : directHttpMedia ? proxy.mediaUrl(streamUrl) : proxy.playerHlsUrl(streamUrl));
         logChannelSwitchStage(sourceRequestId, "player-open-requested");
-        showChannelBar(channel.name, "直播播放中");
+        if (playerReleaseComplete.getCount() != 0L && proxy != null && catchupProgram == null
+                && handoffPlaylist == null && !legacyDash && !localDataSource && !directDataSource && !directHttpMedia) {
+            proxy.prefetchStartupManifest(streamUrl);
+        }
         prepareIjkPlayerAfterRelease(nextPlayer, sourceRequestId);
     }
 
     private void prepareIjkPlayerAfterRelease(final IjkMediaPlayer nextPlayer,
             final int requestId) {
         final java.util.concurrent.CountDownLatch pending = playerReleaseComplete;
-        final long deadline = SystemClock.elapsedRealtime() + 2000L;
+        final long deadline = SystemClock.elapsedRealtime() + (Build.VERSION.SDK_INT <= 15 ? 8000L : 2000L);
         // Detaching a Surface does not disconnect the old codec/EGL producer.
         // Wait asynchronously before configuring its replacement; never block the UI.
         new Runnable() {
@@ -11224,8 +11530,20 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     return;
                 }
                 if (pendingIjkPrepareAfterRelease == this) pendingIjkPrepareAfterRelease = null;
+                if (Build.VERSION.SDK_INT <= 15 && pending.getCount() != 0L) {
+                    stopForDecodeLimit(DECODER_RELEASE_TIMEOUT);
+                    return;
+                }
                 if (pending.getCount() != 0) AppLog.w(TAG,"Player release wait timed out request=" + requestId);
+                if (isLegacySoftwareVideo() && decodeMemoryLow()) {
+                    stopForDecodeLimit(DECODE_MEMORY_LOW);
+                    return;
+                }
                 try { armPlayerStartupWatchdog(nextPlayer,requestId);nextPlayer.prepareAsync(); }
+                catch (OutOfMemoryError error) {
+                    if (!isLegacySoftwareVideo()) throw error;
+                    stopForDecodeLimit(DECODE_MEMORY_LOW);
+                }
                 catch (RuntimeException error) {
                     PlaybackErrorReporting.caught(requestId,"IJK","PrepareException",error);
                     AppLog.w(TAG,"Unable to prepare replacement player",error);
@@ -11235,9 +11553,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }.run();
     }
 
-    private void prepareSystemPlayerAfterRelease(final AndroidMediaPlayer nextPlayer, final int requestId) {
+    private void prepareSystemPlayerAfterRelease(final AndroidMediaPlayer nextPlayer, final int requestId,
+            final boolean needsVideoSurface) {
         final java.util.concurrent.CountDownLatch pending = playerReleaseComplete;
-        final long deadline = SystemClock.elapsedRealtime() + 2000L;
+        final long deadline = SystemClock.elapsedRealtime() + (Build.VERSION.SDK_INT <= 15 ? 8000L : 2000L);
         new Runnable() {
             @Override public void run() {
                 if (player != nextPlayer || requestId != playRequestId || isFinishing()) return;
@@ -11247,10 +11566,16 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     return;
                 }
                 if (pendingSystemPrepareAfterRelease == this) pendingSystemPrepareAfterRelease = null;
+                if (Build.VERSION.SDK_INT <= 15 && pending.getCount() != 0L) {
+                    stopForDecodeLimit(DECODER_RELEASE_TIMEOUT);
+                    return;
+                }
                 try {
-                    SurfaceHolder holder=videoView.getVideoSurfaceHolder();
-                    if(holder!=null)nextPlayer.setDisplay(holder);
-                    else nextPlayer.setSurface(videoView.getVideoSurface());
+                    if (needsVideoSurface) {
+                        SurfaceHolder holder = videoView.getVideoSurfaceHolder();
+                        if (holder != null) nextPlayer.setDisplay(holder);
+                        else nextPlayer.setSurface(videoView.getVideoSurface());
+                    }
                     armPlayerStartupWatchdog(nextPlayer,requestId);
                     nextPlayer.prepareAsync();
                 } catch (Exception error) {
@@ -11259,6 +11584,11 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     PlaybackErrorReporting.caught(requestId,"SystemPlayer","PrepareException",error);
                     AppLog.w(TAG,"Unable to prepare system player after release",error);
                     lastSystemPlaybackError="系统播放器准备失败，请重试或切换解码模式";
+                    if (retryWarmedSource(requestId)
+                            || returnFromFailedSniffedPlayback(lastSystemPlaybackError)
+                            || returnFromFailedJarPlayback(lastSystemPlaybackError)
+                            || (activePlayerChannel != null && fallbackMissingSystemSource(
+                                    activePlayerChannel, android.media.MediaPlayer.MEDIA_ERROR_UNKNOWN))) return;
                     releasePlayer(true);hideLoading();
                     showPlaybackNotice(lastSystemPlaybackError);
                 }
@@ -11308,22 +11638,25 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     /** Non-HLS media; HTTPS uses the Java streaming/TLS proxy on the playing device. */
     private static boolean isDirectHttpMediaSource(String sourceUrl) {
+        String path = httpMediaPath(sourceUrl);
+        return isVideoFilePath(path) || path != null && (path.endsWith(".flv")
+                || path.endsWith(".ts") || path.endsWith(".aac") || path.endsWith(".mp3"));
+    }
+
+    private static boolean isVideoFilePath(String path) {
+        return path != null && (path.endsWith(".mp4") || path.endsWith(".mkv")
+                || path.endsWith(".webm") || path.endsWith(".mov") || path.endsWith(".avi"));
+    }
+
+    private static String httpMediaPath(String sourceUrl) {
         if (sourceUrl == null) {
-            return false;
+            return null;
         }
         String value = sourceUrl.trim().toLowerCase(Locale.US);
         if (!value.startsWith("http://") && !value.startsWith("https://")) {
-            return false;
+            return null;
         }
-        String path = Uri.parse(value).getPath();
-        if (path == null) {
-            return false;
-        }
-        return path.endsWith(".flv") || path.endsWith(".mp4")
-                || path.endsWith(".mkv") || path.endsWith(".webm")
-                || path.endsWith(".mov") || path.endsWith(".avi")
-                || path.endsWith(".ts") || path.endsWith(".aac")
-                || path.endsWith(".mp3");
+        return Uri.parse(value).getPath();
     }
 
     private final InterlacedDecodeMonitor interlacedDecodeMonitor = new InterlacedDecodeMonitor();
@@ -12214,7 +12547,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             viewportWidth = metrics.widthPixels;
             viewportHeight = metrics.heightPixels;
         }
-        float nextScale = resolveUiScale(viewportWidth, viewportHeight, metrics);
+        float nextScale = UiScalePolicy.resolve(viewportWidth, viewportHeight, uiScaleMode,
+                -1f, metrics.density);
         boolean viewportChanged = viewportWidth != uiScaleViewportWidth
                 || viewportHeight != uiScaleViewportHeight;
         if (!force && !viewportChanged
@@ -12224,6 +12558,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         effectiveUiScale = nextScale;
         uiScaleViewportWidth = viewportWidth;
         uiScaleViewportHeight = viewportHeight;
+        // Layout already has resource metrics. Querying the real display here can wait for Binder.
+        detectedDisplayInches = estimateDisplayDiagonal(metrics.widthPixels, metrics.heightPixels, metrics);
 
         // These overlays are independent from the video and WebView surfaces. Their
         // original dimensions are cached once, so changing a preset is reversible
@@ -12264,33 +12600,6 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
     @Override public int themeHeight() {
         return root!=null&&root.getHeight()>0?root.getHeight():getResources().getDisplayMetrics().heightPixels;
-    }
-
-    private float resolveUiScale(int viewportWidth, int viewportHeight,
-            DisplayMetrics metrics) {
-        DisplayMetrics physicalMetrics = physicalDisplayMetrics();
-        detectedDisplayInches = estimateDisplayDiagonal(
-                physicalMetrics.widthPixels, physicalMetrics.heightPixels,
-                physicalMetrics);
-        return UiScalePolicy.resolve(viewportWidth, viewportHeight, uiScaleMode,
-                detectedDisplayInches, metrics.density);
-    }
-
-    private DisplayMetrics physicalDisplayMetrics() {
-        DisplayMetrics metrics = new DisplayMetrics();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
-            RealDisplayMetrics.read(getWindowManager(), metrics);
-        } else {
-            getWindowManager().getDefaultDisplay().getMetrics(metrics);
-        }
-        return metrics;
-    }
-
-    @android.annotation.TargetApi(Build.VERSION_CODES.JELLY_BEAN_MR1)
-    private static final class RealDisplayMetrics {
-        static void read(WindowManager manager, DisplayMetrics metrics) {
-            manager.getDefaultDisplay().getRealMetrics(metrics);
-        }
     }
 
     private static float estimateDisplayDiagonal(int width, int height,
@@ -12513,8 +12822,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private boolean debugInfoEnabled() {
-        return (showDebugInfo || colorDebugInfoEnabled() || showLoadTiming)
-                && !(jarChannelRuntime!=null&&jarChannelRuntime.showsNativePage());
+        if (jarChannelRuntime != null && jarChannelRuntime.showsNativePage()) {
+            return (showDebugInfo || showLoadTiming) && currentPluginPlayback() != null;
+        }
+        return showDebugInfo || colorDebugInfoEnabled() || showLoadTiming;
     }
 
     boolean isPlaybackDebugEnabled() { return showDebugInfo; }
@@ -12592,7 +12903,15 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     channelBar.postDelayed(this, 3000L);
                     return;
                 }
+                if (kitKatUhdPlayback()) {
+                    stopForDecodeLimit(KITKAT_UHD_UNAVAILABLE);
+                    return;
+                }
                 if (softwareDecode) {
+                    if (isLegacySoftwareVideo()) {
+                        stopForDecodeLimit(LEGACY_SOFTWARE_SLOW);
+                        return;
+                    }
                     AppLog.w(TAG, "Software decoder produced no visible frame channel="
                             + channel.name);
                     showChannelBar(channel.name, "兼容软解仍未检测到画面");
@@ -12656,6 +12975,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             String reason, boolean videoOutputStopped) {
         if (requestId != playRequestId || player != watchedPlayer || playbackCompleted
                 || stallRecoveryRequestId == requestId) {
+            return;
+        }
+        if (videoOutputStopped && kitKatUhdPlayback()) {
+            stopForDecodeLimit(KITKAT_UHD_UNAVAILABLE);
             return;
         }
         stallRecoveryRequestId = requestId;
@@ -13226,9 +13549,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         final int selectedIndex = currentChannelIndex;
         final int selectionRequest = ++playRequestId;
         invalidatePlaybackDebugInfo();
-        // Selection owns the presentation before profile flush/plugin work can
-        // yield. Reusing a Surface must not expose its previous queued buffer.
-        concealIncomingChannel(selectionRequest);
+        final boolean clearFrame = clearsRetainedFrame(selectedGroup.channels[selectedIndex]);
+        concealIncomingChannel(selectionRequest, clearFrame);
         closeChannelList(false);
         BrowseCursor cursor=channelCursors.get(groupNavigationKey(selectedGroup));
         if(cursor!=null){cursor.selected=selectedIndex;cursor.selectedKey=channelNavigationKey(selectedGroup.channels[selectedIndex]);}
@@ -13242,8 +13564,11 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 switchChannel(selectedIndex);
             }
         };
-        // GONE alone does not paint until this input callback returns. Let the
-        // closing frame draw before plugin checks, service calls and player work.
+        if (!clearFrame && (webSourceView == null || !webSourceView.canAnimateChannelSwipe())) {
+            root.post(pendingChannelListSelection);
+            return;
+        }
+        // Close the menu before taking a web snapshot or drawing a plugin page.
         channelListSelectionDraw = () -> {
             android.view.ViewTreeObserver observer = root.getViewTreeObserver();
             if (observer.isAlive()) observer.removeOnPreDrawListener(channelListSelectionDraw);
@@ -13287,7 +13612,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 || webSourceView.isPageVisible() || !videoRenderingStarted
                 || (webLastFrame != null && webLastFrame.active())) return false;
         final DirectVideoView outgoing = retiringVideoView != null ? retiringVideoView : videoView;
-        if (outgoing == null || !outgoing.isSurfaceReady()) return false;
+        if (outgoing == null || !outgoing.canCaptureMenuBackdrop()) return false;
         final ChannelCatalog.Group targetGroup = currentGroup();
         Channel target = targetGroup.channels[ChannelCatalog.wrapIndex(targetGroup.channels, index)];
         if (catalogSource(targetGroup, target) != ChannelCatalog.SOURCE_CUSTOM) return false;
@@ -13306,7 +13631,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         final int outgoingRequest = playRequestId;
         final float swipeX=channelSwitchDirectionX,swipeY=channelSwitchDirectionY;
         ensureWebLastFrame();
-        webLastFrame.captureVideo(outgoing, () -> {
+        webLastFrame.captureForSwitch(outgoing, () -> {
             if (isFinishing() || outgoingRequest != playRequestId || currentGroup() != targetGroup) return;
             if(nativeLiteSwipe)webLastFrame.animateNativeSwipe(outgoing.getTranslationX(),outgoing.getTranslationY(),
                     swipeX,swipeY,GESTURE_SWITCH_EASING);
@@ -13419,6 +13744,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 favorites.toArray(new Channel[favorites.size()]));
 
         ChannelCatalog.Group[] after = ChannelCatalog.GROUPS;
+        if (channelHealth != null) channelHealth.prepareKeys(after);
         if (activeChannelKey != null) {
             int titledGroup = findGroupByTitle(after, activeGroupTitle);
             if (titledGroup >= 0) {
@@ -14321,7 +14647,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         String[] snapshot = epgUrls;
         if (snapshot != null && snapshot.length > 0) return snapshot.clone();
         String embedded = playlistManager == null ? "" : playlistManager.getEmbeddedEpgUrl();
-        return new String[] { embedded.length() > 0 ? embedded : EpgManager.DEFAULT_URL };
+        return embedded.isEmpty() ? new String[] { EpgManager.DEFAULT_URL, EpgManager.SUPPLEMENTAL_WEISHI_URL }
+                : new String[] { embedded };
     }
 
     private void applyEpgEnabled() {
@@ -14365,10 +14692,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             refreshEpg();
             return;
         }
+        boolean wasLoading = epgManager.isLoading();
         epgManager.refresh(effectiveEpgUrls(), this::postEpgViewRefresh);
         if(epgManager.isLoading()){
             root.removeCallbacks(deferredEpgRefresh);
             epgRefreshQueuedAt=0L;
+            if (!wasLoading) root.post(this::postEpgViewRefresh);
         }
     }
 
@@ -14378,8 +14707,14 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         });
     }
 
+    private void prepareChannelLogos() {
+        if (epgShowLogos && channelAdapter != null && !startupMaintenanceDestroyed)
+            channelAdapter.prepareLogos(currentGroupIndex, currentChannelIndex);
+    }
+
     private void refreshEpgViews() {
         applyEpgEnabled();
+        prepareChannelLogos();
         updateChannelCardEpg(channelName.getText().toString());
         int position = channelList == null
                 ? currentChannelIndex : channelPager.position(browsingChannelPosition());
@@ -14471,9 +14806,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         epgNavigationKey=channelNavigationKey(channel)+(epgAdapter.hasDatePicker()?"@"+epgAdapter.selectedDay():"");
         BrowseCursor cursor=epgCursors.get(epgNavigationKey);
         refreshEpgDatePicker();
-        if (programs.isEmpty()) {
+        if (epgAdapter.getCount() == 0) {
             String error = epgManager.getLastError();
-            epgStatus.setText(epgManager.isLoading() ? channel.name + " · 正在加载本频道节目单…"
+            epgStatus.setText(epgManager.isLoading() ? EpgManager.LOADING_TEXT
                     : error.length() > 0 ? channel.name + " · 节目单加载失败"
                     : channel.name + " · 暂无节目单");
             epgList.clearChoices();epgList.setSelection(-1);
@@ -14496,7 +14831,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private String epgUpdateSuffix() {
-        if (epgManager.isLoading()) return " · 正在更新…";
+        if (epgManager.isLoading()) return " · " + EpgManager.LOADING_TEXT;
         return epgManager.getLastError().isEmpty() ? "" : " · 更新失败";
     }
 
@@ -14545,11 +14880,22 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     private void cancelPendingCatchup(){
         catchupLoadGeneration++;
+        clearCatchupScriptTimeout();
         CatchupPreloader pending=catchupPreloader;catchupPreloader=null;
         if(pending!=null)pending.close();
+        Ku9ScriptResolver script = pendingCatchupScript;
+        pendingCatchupScript = null;
+        if (script != null) script.cancel();
+    }
+    private void clearCatchupScriptTimeout() {
+        if (catchupScriptTimeout != null && root != null) root.removeCallbacks(catchupScriptTimeout);
+        catchupScriptTimeout = null;
     }
     private void closePreparedCatchupProxy(){
         HlsProxyServer pending=preparedCatchupProxy;preparedCatchupProxy=null;preparedCatchupRequest=-1;
+        PreparedCatchupScript script = preparedCatchupScript;
+        preparedCatchupScript = null;
+        if (script != null) script.resolver.cancel();
         if(pending!=null)new Thread(pending::close,"catchup-proxy-release").start();
     }
     private void beginCatchupPlayback(final int group,final int index,final int source,
@@ -14559,26 +14905,86 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         cancelPendingCatchup();closePreparedCatchupProxy();
         final int generation=catchupLoadGeneration,playingRequest=playRequestId;
         final Channel channel=ChannelCatalog.GROUPS[group].channels[index];
-        final IptvCatchup spec=channel.catchupFor(source);
-        final String quality=playbackResolutionMode();
         closeChannelList();
         showChannelBar(currentChannel().name,"正在加载回看，当前节目继续播放");
+        if (!Ku9ScriptResolver.isKu9Source(url)) {
+            preloadCatchupMedia(group, index, source, channel, programme, url,
+                    generation, playingRequest, null);
+            return;
+        }
+
+        final Ku9ScriptResolver resolver = new Ku9ScriptResolver(this, (FrameLayout) root);
+        pendingCatchupScript = resolver;
+        catchupScriptTimeout = () -> reportCatchupFailure(generation, playingRequest, "回看加载超时");
+        root.postDelayed(catchupScriptTimeout, 25000L);
+        resolver.resolve(playingRequest, channel.name, url, new Ku9ScriptResolver.Callback() {
+            @Override public void onResolved(int request, Ku9ScriptResolver.Result media) {
+                if (media.playlistRefresh) {
+                    if (ku9ScriptResolver == resolver && catchupProgram == programme) {
+                        applyKu9PlaybackHeaders(proxy, media);
+                    }
+                    return;
+                }
+                if (!isPendingCatchup(generation, request) || pendingCatchupScript != resolver) return;
+                if (!media.url.startsWith("http://") && !media.url.startsWith("https://")) {
+                    reportCatchupFailure(generation, request, "回看脚本未返回 HTTP 或 HTTPS 媒体地址");
+                    return;
+                }
+                preloadCatchupMedia(group, index, source, channel, programme, media.url,
+                        generation, request, new PreparedCatchupScript(resolver, media));
+            }
+
+            @Override public void onFailed(int request, String reason) {
+                reportCatchupFailure(generation, request, reason);
+            }
+        });
+    }
+
+    private boolean isPendingCatchup(int generation, int request) {
+        return generation == catchupLoadGeneration && request == playRequestId && !isFinishing();
+    }
+
+    private void reportCatchupFailure(int generation, int request, String reason) {
+        if (!isPendingCatchup(generation, request)) return;
+        cancelPendingCatchup();
+        String message = "回看未加载：" + reason;
+        showChannelBar(currentChannel().name, message + "，继续播放当前节目");
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+
+    private void preloadCatchupMedia(final int group, final int index, final int source,
+            final Channel channel, final EpgManager.Program programme, final String url,
+            final int generation, final int playingRequest, final PreparedCatchupScript script) {
+        final IptvCatchup spec = channel.catchupFor(source);
+        final String quality = playbackResolutionMode();
+        final boolean direct = isDirectHttpMediaSource(url) || script != null && script.media.directDataSource;
         CatchupPreloader pending=new CatchupPreloader(
-                ()->new HlsProxyServer(this,false,lowResourceDevice,h264SpsCompatibility,0,true,quality,0,0,0),
-                url,programme.startMillis,programme.stopMillis,spec!=null&&spec.inferred(),isDirectHttpMediaSource(url),
+                () -> {
+                    HlsProxyServer staged = new HlsProxyServer(this, false, lowResourceDevice,
+                            h264SpsCompatibility, 0, true, quality, 0, 0, 0);
+                    if (script != null) setKu9ProxyHeaders(staged, script.media);
+                    return staged;
+                },
+                url,programme.startMillis,programme.stopMillis,spec!=null&&spec.inferred(),direct,
                 new CatchupPreloader.Listener(){
                     public void ready(CatchupPreloader load){
-                        if(generation!=catchupLoadGeneration||playingRequest!=playRequestId||isFinishing()){load.close();return;}
+                        if (!isPendingCatchup(generation, playingRequest)) { load.close(); return; }
+                        if (group >= ChannelCatalog.GROUPS.length
+                                || index >= ChannelCatalog.GROUPS[group].channels.length
+                                || ChannelCatalog.GROUPS[group].channels[index] != channel) {
+                            reportCatchupFailure(generation, playingRequest, "频道列表已更新，请重试");
+                            return;
+                        }
+                        clearCatchupScriptTimeout();
+                        pendingCatchupScript = null;
+                        preparedCatchupScript = script;
                         catchupPreloader=null;preparedCatchupProxy=load.takeProxy();preparedCatchupRequest=playRequestId+1;
                         currentGroupIndex=group;currentSourceIndex=source;triedCustomSources=1;
                         if(videoControlsOverlay!=null)videoControlsOverlay.hide();
                         resetPlaybackRecoveryState();startChannel(index,programme,url);
                     }
                     public void failed(String reason){
-                        if(generation!=catchupLoadGeneration||playingRequest!=playRequestId||isFinishing())return;
-                        catchupPreloader=null;
-                        showChannelBar(currentChannel().name,"回看未加载："+reason+"，继续播放当前节目");
-                        Toast.makeText(MainActivity.this,"回看未加载："+reason,Toast.LENGTH_LONG).show();
+                        reportCatchupFailure(generation, playingRequest, reason);
                     }
                 });
         catchupPreloader=pending;pending.start();
@@ -14816,8 +15222,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             channelEpg.setVisibility(View.VISIBLE);
             return;
         }
-        setCardText(channelEpg, "");
-        channelEpg.setVisibility(View.INVISIBLE);
+        boolean epgLoading = epgEnabled && epgManager.isLoading();
+        setCardText(channelEpg, epgLoading ? EpgManager.LOADING_TEXT : "");
+        channelEpg.setVisibility(epgLoading ? View.VISIBLE : View.INVISIBLE);
         statusText.setVisibility(View.VISIBLE);
         } finally { refreshTvUiCard(); }
     }
@@ -15041,6 +15448,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         lastPlaybackPosition = -1L;
         lastPlaybackProgressAt = 0L;
         lastVideoOutputAt = 0L;
+        legacySlowDecodeSince = legacyFrameSampleAt = 0L;
         playbackHealthySince = 0L;
         estimatedVideoBitrate = -1L;
         estimatedAudioBitrate = -1L;
@@ -15147,11 +15555,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         if ((pendingChannelSetupAfterRelease != null
                                 || pendingPlayerChannel != null) && !isFinishing()) {
                             hideLoading();
-                            showChannelBar(currentChannel().name,
-                                    "系统解码器释放超时，请重启应用或稍后重试");
+                            showChannelBar(currentChannel().name, DECODER_RELEASE_TIMEOUT);
                         }
                     }
                 }, 8000L);
+            } else if (Build.VERSION.SDK_INT <= 15) {
+                LEGACY_PLAYER_RELEASE_WORKER.execute(release);
             } else PLAYER_RELEASE_WORKER.execute(release);
             AppLog.i(TAG, "Player detach request=" + releaseRequestId + " tookMs="
                     + (SystemClock.elapsedRealtime() - releaseStartedAt));
@@ -15207,8 +15616,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         videoHeight = 0;
         videoSarNum = 1;
         videoSarDen = 1;
-        // Preserve decoder buffer geometry while the request-owned cover hides
-        // the old queued pixels until the incoming decoder renders.
+        // Leave the current buffer attached until the incoming decoder renders.
         refreshVideoInfo();
     }
 
@@ -15295,8 +15703,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if(channelListPanel.getVisibility()==View.VISIBLE||managementPanel.getVisibility()==View.VISIBLE
                 ||backPrompt.getVisibility()==View.VISIBLE||tvUiMenu.visible()||userScriptInstallOverlay!=null
                 ||groupPasswordDialog!=null&&groupPasswordDialog.isShowing())return;
-        if ((seekableDuration() <= 0L && currentVodFavoriteState() == null)
-                || (audioOnlyPlayback && !playbackCompleted)) return;
+        boolean pluginAudio = audioOnlyPlayback && prepared
+                && jarChannelRuntime != null && jarChannelRuntime.playingVod();
+        if (!pluginAudio && ((seekableDuration() <= 0L && currentVodFavoriteState() == null)
+                || (audioOnlyPlayback && !playbackCompleted))) return;
         channelBar.removeCallbacks(hideChannelBar);
         channelBar.setVisibility(View.GONE);
         if (videoControlsOverlay == null) {
@@ -15345,14 +15755,23 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         completionControlsPending = false;
     }
 
-    private void stopPluginVod() {
+    private DirectVideoView preparedPluginVideoOutput;
+
+    private void preparePluginVideoOutput() {
+        concealIncomingChannel(playRequestId, true);
         cancelChannelManifest();
+        cancelHttpResolve();
         cancelCustomSourceTimeout();
         clearPendingPlayer();
         pendingChannelSetupAfterRelease = null;
         releasePlayer();
-        replacePluginVideoOutput();
+        if (preparedPluginVideoOutput != videoView) replacePluginVideoOutput();
+    }
+
+    private void stopPluginVod() {
+        preparePluginVideoOutput();
         hideLoading();
+        if (jarChannelRuntime != null && jarChannelRuntime.showsNativePage()) scheduleVideoInfoRefresh();
     }
 
     private void replacePluginVideoOutput() {
@@ -15364,11 +15783,13 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         DirectVideoView replacement = new DirectVideoView(this);
         replacement.setId(R.id.video_surface);
         replacement.setVisibility(previous.getVisibility());
+        replacement.setFrameCovered(true);
         replacement.setOnClickListener(v -> openChannelList());
         applyVideoDisplaySettings(replacement);
 
         // Removing the old output discards its retained buffer before VOD reopens it.
         videoView = replacement;
+        preparedPluginVideoOutput = replacement;
         previous.releaseOutput();
         parent.removeViewAt(index);
         parent.addView(replacement, index, params);
@@ -15460,18 +15881,103 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     private void resetPlaybackStallClock() {
         lastPlaybackProgressAt = lastVideoOutputAt = SystemClock.elapsedRealtime();
+        legacySlowDecodeSince = legacyFrameSampleAt = 0L;
         lastPlaybackPosition = -1L;
         playbackProgressObserved = false;
         playbackHealthySince = 0L;
     }
 
+    private boolean isLegacySoftwareVideo() {
+        return Build.VERSION.SDK_INT <= 15 && activeSoftwareDecode && !audioOnlyPlayback
+                && activePlayerChannel != null && !activePlayerChannel.radio
+                && !isExplicitAudioSource(activePlayerStreamUrl) && player instanceof IjkMediaPlayer;
+    }
+
+    private boolean decodeMemoryLow() {
+        ActivityManager.MemoryInfo info = PlaybackDeviceStatus.memory(this);
+        return info != null && info.lowMemory;
+    }
+
+    private static boolean isUhdSize(int width, int height) {
+        return width > 0 && height > 0 && Math.max(width, height) >= 3840;
+    }
+
+    private boolean kitKatUhdPlayback() {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.KITKAT) return false;
+        if (proxy != null && isUhdSize(proxy.sourceVideoWidth(), proxy.sourceVideoHeight())) return true;
+        try {
+            return player != null && isUhdSize(player.getVideoWidth(), player.getVideoHeight());
+        } catch (IllegalStateException error) {
+            return false;
+        }
+    }
+
+    private void stopForDecodeLimit(String message) {
+        AppLog.w(TAG, message);
+        cancelCustomSourceTimeout();
+        cancelSniffedOpenTimeout();
+        cancelHttpResolve();
+        clearPendingPlayer();
+        abortChannelSwitchAnimation();
+        HlsProxyServer retired = proxy;
+        boolean framework = player instanceof AndroidMediaPlayer;
+        if (liteWebPlayback != null || liteWebFallback != null) closeWebSource();
+        if (jarChannelRuntime != null && jarChannelRuntime.resumeFromVod()) {
+            stopPluginVod();
+        } else if (!playingDiscoveredWebStream || !restoreSniffedWebPage()) {
+            concealIncomingChannel(playRequestId, true);
+            releasePlayer();
+            hideLoading();
+        }
+        proxy = null;
+        // The ICS framework must release before its HTTP socket is closed.
+        if (retired != null) (framework ? LEGACY_PLAYER_RELEASE_WORKER : PROXY_SWITCH_WORKER)
+                .execute(retired::closeAsync);
+        recordLoadError(message);
+        showPlaybackNotice(message);
+    }
+
+    private boolean checkLegacySoftwareVideo(IjkMediaPlayer ijk, long now, float outputFps) {
+        if (decodeMemoryLow()) {
+            stopForDecodeLimit(DECODE_MEMORY_LOW);
+            return true;
+        }
+        // A pause, seek or input starvation ends the observation window.
+        if (!videoRenderingStarted || !windowContentActive || buffering || !ijk.isPlaying()
+                || ijk.getVideoCachedDuration() < 600L) {
+            legacySlowDecodeSince = legacyFrameSampleAt = 0L;
+            return false;
+        }
+        long interval = now - legacyFrameSampleAt;
+        if (interval < 750L) return false;
+        long frames = IjkStreamMetrics.outputFrameCount(ijk);
+        // The native instantaneous FPS can retain its previous value after a freeze.
+        if (legacyFrameSampleAt != 0L && legacyFrameCount >= 0L && frames >= legacyFrameCount) {
+            outputFps = (frames - legacyFrameCount) * 1000f / interval;
+        }
+        legacyFrameCount = frames;
+        legacyFrameSampleAt = now;
+        float floor = Math.min(IjkStreamMetrics.sourceFrameRate(ijk) * playbackSpeed, 30f) * 0.55f;
+        if (!(outputFps < floor)) {
+            legacySlowDecodeSince = 0L;
+        } else if (legacySlowDecodeSince == 0L) {
+            legacySlowDecodeSince = now;
+        } else if (now - legacySlowDecodeSince >= 4500L) {
+            stopForDecodeLimit(LEGACY_SOFTWARE_SLOW);
+            return true;
+        }
+        return false;
+    }
+
     @SuppressLint("SetTextI18n")
     private void refreshVideoInfo() {
-        if(debugInfoOverlay!=null){int visibility=debugInfoEnabled()?View.VISIBLE:View.GONE;
-            if(debugInfoOverlay.getVisibility()!=visibility)debugInfoOverlay.setVisibility(visibility);}
         if (jarChannelRuntime != null) jarChannelRuntime.update(
                 prepared && player != null ? player.getCurrentPosition() : 0L,
                 prepared && player != null && player.isPlaying() && !buffering);
+        if (debugInfoOverlay != null) {
+            int visibility = debugInfoEnabled() ? View.VISIBLE : View.GONE;
+            if (debugInfoOverlay.getVisibility() != visibility) debugInfoOverlay.setVisibility(visibility);
+        }
         JarChannelRuntime.PlaybackReport plugin = currentPluginPlayback();
         if (plugin != null) {
             refreshPluginPlaybackHud(plugin.values);
@@ -15491,6 +15997,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         if (prepared && hasCurrentPlaybackStats()) {
             long now = SystemClock.elapsedRealtime();
+            if (isLegacySoftwareVideo() && checkLegacySoftwareVideo((IjkMediaPlayer) player, now, outputFps)) {
+                return;
+            }
             if (!windowContentActive || !player.isPlaying() || buffering) resetPlaybackStallClock();
             if (!windowContentActive || outputFps > 0.1f || !player.isPlaying() || buffering || audioOnlyPlayback) {
                 lastVideoOutputAt = now;
@@ -15564,6 +16073,18 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         refreshChannelPlaybackStatus();
         PlaybackDebugStats stats = collectPlaybackStreamStats(outputFps);
+        // FFmpeg can reject the video before IJK emits a size callback. Stream
+        // metadata still exposes the rejected dimensions when audio opens.
+        if (isLegacySoftwareVideo() && (long) stats.width * stats.height > LEGACY_SOFTWARE_PIXELS) {
+            stopForDecodeLimit(LEGACY_SOFTWARE_LIMIT);
+            return;
+        }
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.KITKAT && isUhdSize(stats.width, stats.height)
+                && player instanceof IjkMediaPlayer && (activeSoftwareDecode
+                    || stats.videoDecoder == IjkMediaPlayer.FFP_PROPV_DECODER_AVCODEC)) {
+            stopForDecodeLimit(KITKAT_UHD_UNAVAILABLE);
+            return;
+        }
         latestPlaybackDebugStats = stats;
         if(webChannelInfo.ready(playRequestId,SystemClock.elapsedRealtime(),
                 stats.width>0&&stats.height>0&&(stats.frameRate>0||stats.nominalFrameRate>0))){
@@ -15607,10 +16128,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         + gap + "总延迟≈" + formatDelayValue(estimatedCastDelayMs(stats));
                 if (stats.encodeDetail.length() > 0) details += gap + stats.encodeDetail;
             }
-            FrameLayout.LayoutParams debugParams =
-                    (FrameLayout.LayoutParams) debugInfoOverlay.getLayoutParams();
-            int availableWidth = Math.max(1, root.getWidth()
-                    - debugParams.leftMargin - debugParams.rightMargin - 4);
+            int availableWidth = debugHudAvailableWidth();
             // New themes wrap at a fixed size; classic retains v1.8.0's metric-line fitting.
             if (debugInfoOverlay.getTextSize() != debugInfoTextSizePx)
                 debugInfoOverlay.setTextSize(TypedValue.COMPLEX_UNIT_PX, debugInfoTextSizePx);
@@ -15665,6 +16183,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private static String pluginPlaybackState(Bundle data) {
         switch (data.getString("state", "")) {
             case "playing": return "播放中";
+            case "buffering": return "缓冲中";
             case "paused": return "已暂停";
             case "completed": return "播放结束";
             case "error": return "播放失败";
@@ -15696,19 +16215,37 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 .put("audioOutput", data.getString("audioOutput", ""))
                 .put("audioChannels", Math.max(0, data.getInt("audioChannels")))
                 .put("audioSampleRate", Math.max(0, data.getInt("audioSampleRate")));
+        if (data.containsKey("droppedFrames")) target.put("droppedFrames", data.getInt("droppedFrames"));
+    }
+
+    private int debugHudAvailableWidth() {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) debugInfoOverlay.getLayoutParams();
+        return Math.max(1, root.getWidth() - params.leftMargin - params.rightMargin - 4);
+    }
+
+    private static String pluginFps(float value) {
+        float fps = validFrameRate(value);
+        return fps > 0f ? String.format(Locale.US, "%.1f", fps) : "--";
     }
 
     private void refreshPluginPlaybackHud(Bundle data) {
         if (debugInfoOverlay != null && debugInfoEnabled()) {
             StringBuilder text = new StringBuilder();
             if (showDebugInfo) {
+                if (debugInfoOverlay.getTextSize() != debugInfoTextSizePx)
+                    debugInfoOverlay.setTextSize(TypedValue.COMPLEX_UNIT_PX, debugInfoTextSizePx);
+                String url = PlaybackHudText.source(data.getString("mediaUrl"));
+                if (!url.isEmpty()) {
+                    text.append(TextUtils.ellipsize(url, debugInfoOverlay.getPaint(),
+                            debugHudAvailableWidth(), TextUtils.TruncateAt.MIDDLE)).append("\n");
+                }
                 text.append(data.getString("plugin", "")).append(" · ")
                         .append(data.getString("engine", "")).append(" · ").append(pluginPlaybackState(data));
                 int width = data.getInt("width"), height = data.getInt("height");
                 text.append("\n").append(width > 0 && height > 0 ? width + "x" + height : "--");
-                float fps = validFrameRate(data.getFloat("outputFps"));
-                if (fps <= 0) fps = validFrameRate(data.getFloat("sourceFps"));
-                if (fps > 0) text.append(String.format(Locale.US, " %.1ffps", fps));
+                text.append(" ").append(pluginFps(data.getFloat("outputFps")))
+                        .append("/").append(pluginFps(data.getFloat("sourceFps"))).append(" fps");
+                if (data.containsKey("droppedFrames")) text.append(" 掉帧 ").append(data.getInt("droppedFrames"));
                 text.append(" ").append(pluginCodec(data, "videoCodec"))
                         .append(" ").append(formatBitrate(data.getLong("videoBitrate", -1)))
                         .append(" ").append(pluginCodec(data, "audioCodec"));
@@ -15717,8 +16254,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 String output = data.getString("audioOutput", "");
                 if (!output.isEmpty()) text.append(" ").append(output);
                 text.append(" CPU").append(formatCpuUsage(sampleSystemCpuUsage()))
-                        .append(" · ").append(data.getFloat("speed", 1)).append("x")
-                        .append(" · 弹幕 ").append(data.getInt("danmaku"));
+                        .append(" · ").append(data.getFloat("speed", 1)).append("x");
+                if (data.containsKey("danmaku")) text.append(" · 弹幕 ").append(data.getInt("danmaku"));
             }
             if (showLoadTiming) {
                 if (text.length() > 0) text.append("\n");
@@ -17050,6 +17587,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private String currentDebugSourcePath() {
+        if (!playbackDebugPending && activePlayerStreamUrl != null
+                && jarChannelRuntime != null && jarChannelRuntime.playingVod()) {
+            return activePlayerStreamUrl;
+        }
         if(!playbackDebugPending && catchupProgram!=null&&activePlayerStreamUrl!=null)return activePlayerStreamUrl;
         if (!playbackDebugPending && webSourceView != null && webSourceView.isPageVisible()) {
             return webSourceView.activePageUrl();
@@ -17110,7 +17651,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         return -1;
     }
 
-    @Override public void themeInputMode(boolean remote) { setRemoteInputMode(remote); }
+    @Override public void themeInputMode(boolean remote) {
+        tvUiMenu.onInteraction();
+        setRemoteInputMode(remote);
+    }
 
     private void setRemoteInputMode(boolean remote) {
         if (remoteInputMode != remote) {
@@ -17392,6 +17936,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         return isExplicitAudioSource(url);
     }
 
+    private boolean isAudioOnlyPluginVod(String url) {
+        return jarChannelRuntime != null && jarChannelRuntime.playingVod() && isExplicitAudioSource(url);
+    }
+
     private static boolean isExplicitAudioSource(String url) {
         if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return false;
         String path = Uri.parse(url).getPath();
@@ -17554,6 +18102,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 channelSwitchEntering = true;
                 if (ownsChannelPresentation(channelSwitchRequestId) && !videoRenderingStarted
                         && !audioOnlyPlayback && videoView.getVisibility() == View.VISIBLE
+                        && retainedVideoFrame != videoView
                         && (webSourceView == null || !webSourceView.isPageVisible())) {
                     videoView.setFrameCovered(true);
                     concealedVideoRequestId = playRequestId;
@@ -17569,6 +18118,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     };
 
     private void beginChannelSwipe(float x, float y) {
+        if (videoRenderingStarted && !audioOnlyPlayback && !webSourceView.isPageVisible()) {
+            resetPlaybackLayerImmediately();
+            return;
+        }
         AppLog.i(TAG, "Channel swipe animation begin fromRequest=" + playRequestId);
         channelBar.removeCallbacks(finishGestureRebound);
         gestureReboundAnimating = false;
@@ -17596,16 +18149,76 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         return requestId == playRequestId && concealedVideoRequestId <= requestId;
     }
 
-    private void concealIncomingChannel(int requestId) {
+    private boolean clearsRetainedFrame(Channel target) {
+        return jarChannelRuntime != null && (jarChannelRuntime.visible() || jarChannelRuntime.playingVod())
+                || target != null && JarChannelSource.matches(target.sourceUrl(currentSourceIndex));
+    }
+
+    private boolean canCaptureLiveSwitchFrame(Channel target, EpgManager.Program archive) {
+        return target != null && archive == null && !openingQuickChannel && isTelevisionDevice()
+                && !channelSwitchAnimating && videoRenderingStarted && !audioOnlyPlayback
+                && (webSourceView == null || !webSourceView.isPageVisible())
+                && (webLastFrame == null || !webLastFrame.active())
+                && videoView != null && videoView.getVisibility() == View.VISIBLE
+                && (videoView.isTextureOutput() || Build.VERSION.SDK_INT >= 24)
+                && videoView.canCaptureMenuBackdrop()
+                && !isWebViewSource(target.sourceUrl(currentSourceIndex))
+                && !isAudioArtworkChannel(target, currentSourceIndex);
+    }
+
+    private void stageLegacyChannelOutput() {
+        final DirectVideoView outgoing = retainedVideoFrame;
+        if (Build.VERSION.SDK_INT < 19 || Build.VERSION.SDK_INT >= 24 || outgoing == null
+                || outgoing != videoView || outgoing.isTextureOutput() || retiringVideoView != null
+                || !(outgoing.getParent() instanceof FrameLayout)) return;
+
+        // Legacy SurfaceView adds the new media surface below the existing one.
+        // The old buffer keeps its size and remains visible while the new decoder starts.
+        FrameLayout parent = (FrameLayout) outgoing.getParent();
+        DirectVideoView incoming = new DirectVideoView(this);
+        incoming.setId(R.id.video_surface);
+        incoming.setFrameCovered(true);
+        incoming.setOnClickListener(view -> openChannelList());
+        applyVideoDisplaySettings(incoming);
+        outgoing.setId(View.NO_ID);
+        outgoing.setClickable(false);
+        videoView = incoming;
+        parent.addView(incoming, parent.indexOfChild(outgoing),
+                new FrameLayout.LayoutParams((FrameLayout.LayoutParams) outgoing.getLayoutParams()));
+        attachVideoSurfaceCallbacks(incoming);
+        root.removeCallbacks(retainedChannelOutputTimeout);
+        root.postDelayed(retainedChannelOutputTimeout, 30000L);
+    }
+
+    private final Runnable retainedChannelOutputTimeout = () -> {
+        if (concealedVideoRequestId >= 0) retireRetainedChannelOutput();
+    };
+
+    private void retireRetainedChannelOutput() {
+        if (root != null) root.removeCallbacks(retainedChannelOutputTimeout);
+        DirectVideoView outgoing = retainedVideoFrame;
+        retainedVideoFrame = null;
+        if (outgoing == null || outgoing == videoView || outgoing == retiringVideoView) return;
+        outgoing.releaseOutput();
+        if (outgoing.getParent() instanceof ViewGroup) ((ViewGroup) outgoing.getParent()).removeView(outgoing);
+    }
+
+    private void concealIncomingChannel(int requestId, boolean clearFrame) {
         if (videoView == null) return;
-        videoView.setFrameCovered(true);
-        concealedVideoRequestId = requestId;
-        if (videoRenderingStarted || (webSourceView != null && webSourceView.isPageVisible())
-                || (webLastFrame != null && webLastFrame.active())) {
-            ensureWebLastFrame();
-            webLastFrame.conceal();
-            webLastFrame.bind(requestId);
+        DirectVideoView outgoing = retiringVideoView == null ? videoView : retiringVideoView;
+        if (clearFrame) {
+            retireRetainedChannelOutput();
+            if (webLastFrame != null) webLastFrame.clear();
+            if (outgoing != videoView) outgoing.setFrameCovered(true);
+        } else if (videoRenderingStarted && !audioOnlyPlayback && outgoing.getVisibility() == View.VISIBLE
+                && !outgoing.isFrameCovered()) {
+            if (retainedVideoFrame != outgoing) retireRetainedChannelOutput();
+            retainedVideoFrame = outgoing;
         }
+        concealedVideoRequestId = requestId;
+        boolean copied = webLastFrame != null && webLastFrame.hasFrame();
+        if (copied) webLastFrame.bind(requestId);
+        videoView.setFrameCovered(retainedVideoFrame != videoView || copied);
     }
 
     private void revealIncomingChannel(int requestId) {
@@ -17619,9 +18232,17 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (personalBackground != null) personalBackground.finishStartup();
         // DOM/onPrepared notifications do not prove that the reused native
         // output contains this request's pixels. Only video rendering unmasks it.
-        if (requestId == concealedVideoRequestId && videoRenderingStarted) {
-            videoView.setFrameCovered(false);
+        if (requestId == concealedVideoRequestId && (videoRenderingStarted || audioOnlyPlayback)) {
+            videoView.setFrameCovered(audioOnlyPlayback);
             concealedVideoRequestId = -1;
+            if (!audioOnlyPlayback && retainedVideoFrame != null && retainedVideoFrame != videoView
+                    && retainedVideoFrame != retiringVideoView) {
+                final DirectVideoView outgoing = retainedVideoFrame;
+                root.postOnAnimation(() -> {
+                    if (retainedVideoFrame == outgoing && ownsChannelPresentation(requestId))
+                        retireRetainedChannelOutput();
+                });
+            } else retireRetainedChannelOutput();
         }
         if (!isWaitingForIncomingFrame(requestId)) {
             return;
@@ -17879,6 +18500,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_DPAD_CENTER
                 || keyCode == KeyEvent.KEYCODE_ENTER)) {
             if(event.getAction()==KeyEvent.ACTION_DOWN)setRemoteInputMode(true);
+            if ((rawKeyCode == KeyEvent.KEYCODE_MEDIA_REWIND || rawKeyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+                    && jarChannelRuntime.dispatchMedia(event)) return true;
             KeyEvent nativeEvent = rawKeyCode == keyCode ? event : new KeyEvent(event.getDownTime(),
                     event.getEventTime(),event.getAction(),keyCode,event.getRepeatCount(),event.getMetaState(),
                     event.getDeviceId(),event.getScanCode(),event.getFlags(),event.getSource());
@@ -17897,13 +18520,13 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if(liteWebPlayback!=null&&liteWebPlayback.isRendering()
                 && backPrompt.getVisibility()!=View.VISIBLE && managementPanel.getVisibility()!=View.VISIBLE
                 && channelListPanel.getVisibility()!=View.VISIBLE && liteWebPlayback.handleKey(event))return true;
-        boolean pluginVodNavigation=jarChannelRuntime!=null&&jarChannelRuntime.playingVod()
-                && !audioOnlyPlayback
+        boolean pluginVod=jarChannelRuntime!=null&&jarChannelRuntime.playingVod()
                 && managementPanel.getVisibility() != View.VISIBLE
                 &&backPrompt.getVisibility()!=View.VISIBLE&&channelListPanel.getVisibility()!=View.VISIBLE;
+        boolean vertical=keyCode==KeyEvent.KEYCODE_DPAD_UP||keyCode==KeyEvent.KEYCODE_DPAD_DOWN;
         boolean confirmOrVertical=keyCode==KeyEvent.KEYCODE_DPAD_CENTER||keyCode==KeyEvent.KEYCODE_ENTER
-                ||keyCode==KeyEvent.KEYCODE_DPAD_UP||keyCode==KeyEvent.KEYCODE_DPAD_DOWN;
-        if(pluginVodNavigation&&confirmOrVertical){
+                ||vertical;
+        if(pluginVod&&confirmOrVertical){
             if (!prepared) return true;
             if ((videoControlsOverlay == null || !videoControlsOverlay.visible())
                     && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) showVideoControls();
@@ -17915,8 +18538,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (seekKey && managementPanel.getVisibility() != View.VISIBLE
                 && backPrompt.getVisibility() != View.VISIBLE
                 && channelListPanel.getVisibility() != View.VISIBLE
-                && (seekableDuration() > 0L || pluginVodNavigation)) {
-            if (pluginVodNavigation && !prepared) return true;
+                && (seekableDuration() > 0L || pluginVod)) {
+            if (pluginVod && !prepared) return true;
             if (videoControlsOverlay == null && event.getAction() == KeyEvent.ACTION_DOWN) {
                 showPlaybackProgress(player.getCurrentPosition());
             }
@@ -18382,7 +19005,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         manualWebPlaybackRequestId = playRequestId;
         manualWebPlaybackPageKey = webSourceView.currentResourcePageKey();
         clearPendingPlayer();
-        if (player != null) player.setVolume(0f, 0f);
+        if (player != null) try { player.setVolume(0f, 0f); }
+        catch (IllegalStateException ignored) { }
         releasePlayer();
         abandonPlaybackAudioFocus();
         playingDiscoveredWebStream = false;
@@ -18495,7 +19119,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         windowContentActive=active;
         if(!active&&liteWebPreloader!=null)liteWebPreloader.close();
         if(liteWebPlayback!=null)liteWebPlayback.setActive(active);
-        if (jarChannelRuntime != null) jarChannelRuntime.setActive(active||backgroundPlaybackEnabled);
+        if (jarChannelRuntime != null) {
+            jarChannelRuntime.setActive(active || backgroundPlaybackEnabled);
+            if (active && jarChannelRuntime.showsNativePage()) scheduleVideoInfoRefresh();
+        }
         if (audioArtwork != null) audioArtwork.setActive(active);
         if (channelMediaSession != null) channelMediaSession.setActive(active||backgroundPlaybackEnabled);
         if (webSourceView != null) {
@@ -18568,6 +19195,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     @Override public void onLowMemory() {
         super.onLowMemory();
+        if (isLegacySoftwareVideo()) stopForDecodeLimit(DECODE_MEMORY_LOW);
         trimUiCaches();
     }
 

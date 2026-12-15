@@ -37,9 +37,12 @@ import java.util.zip.GZIPInputStream;
 
 final class EpgManager {
     static final String DEFAULT_URL = "https://github.com/TvWasm/autoEPG/releases/latest/download/epg.xml";
+    static final String SUPPLEMENTAL_WEISHI_URL = "https://epg.wwwsta.com/download/weishi.xml.gz";
+    static final String LOADING_TEXT = "节目单正在加载";
     private static final String FALLBACK_URL = "http://epg.51zmt.top:8000/e.xml.gz";
     private static final String TAG = "EpgManager";
     private static final String CACHE_FILE = "epg-guide-cache.xml";
+    static final String DATABASE_NAME = "epg-guide.db";
     private static final String CACHE_PREFS = "epg_cache";
     private static final String CACHE_SOURCE_URL = "source_url";
     private static final String CACHE_RESOLVED_URL = "resolved_url";
@@ -90,7 +93,7 @@ final class EpgManager {
     }
 
     private static final class EpgDatabase extends android.database.sqlite.SQLiteOpenHelper {
-        EpgDatabase(Context c){super(c,"epg-guide.db",null,2);}
+        EpgDatabase(Context c){super(c,DATABASE_NAME,null,2);}
         public void onCreate(android.database.sqlite.SQLiteDatabase db){
             db.execSQL("CREATE TABLE sources(source TEXT PRIMARY KEY,resolved TEXT,validated INTEGER)");
             db.execSQL("CREATE TABLE aliases(source TEXT,alias TEXT,channel TEXT)");
@@ -150,15 +153,39 @@ final class EpgManager {
                 for(String table:new String[]{"aliases","logos","programmes","sources"})db.delete(table,null,null);
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
-            if(!context.getSharedPreferences(CACHE_PREFS,Context.MODE_PRIVATE).edit().clear().commit())
-                throw new IOException("节目单缓存信息清理失败");
-            File[] files=context.getFilesDir().listFiles();
-            if(files!=null)for(File file:files){
-                String name=file.getName();
-                if((CACHE_FILE.equals(name)||name.startsWith("epg-guide-cache-")&&name.endsWith(".xml"))
-                        && file.isFile()&&!file.delete())throw new IOException("节目单 XML 缓存清理失败");
-            }
+            clearXmlCache();
         }
+    }
+
+    static boolean isCacheXml(String name) {
+        return CACHE_FILE.equals(name) || name.startsWith("epg-guide-cache-") && name.endsWith(".xml");
+    }
+
+    private void clearXmlCache() throws IOException {
+        if (!context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit().clear().commit())
+            throw new IOException("节目单缓存信息清理失败");
+        File[] files = context.getFilesDir().listFiles();
+        if (files != null) for (File file : files)
+            if (isCacheXml(file.getName()) && file.isFile() && !file.delete())
+                throw new IOException("节目单 XML 缓存清理失败");
+    }
+
+    // Serialize with the guide writer. Keep the immutable live guide for the current session.
+    boolean clearDiskIfIdle() throws Exception {
+        java.util.concurrent.FutureTask<Boolean> task = new java.util.concurrent.FutureTask<>(() -> {
+            synchronized (databaseLock) {
+                database.close();
+                if (context.getDatabasePath(DATABASE_NAME).exists() && !context.deleteDatabase(DATABASE_NAME))
+                    throw new IOException("节目单数据库清理失败");
+                clearXmlCache();
+                return true;
+            }
+        });
+        synchronized (this) {
+            if (isLoading()) return false;
+            cacheWorker.execute(task);
+        }
+        return task.get(8, java.util.concurrent.TimeUnit.SECONDS);
     }
     private StoredGuide readDatabase(String source) {
         return readDatabase(source, null);
@@ -318,6 +345,10 @@ final class EpgManager {
         return restoringCache;
     }
 
+    private String currentProgramPlaceholder() {
+        return isLoading() ? LOADING_TEXT : "暂无当前节目";
+    }
+
     String getLastError() {
         return lastError;
     }
@@ -327,12 +358,21 @@ final class EpgManager {
     }
 
     List<Program> programsFor(Channel channel) {
-        return displayPrograms(preview, guide, channel);
+        return displayPrograms(preview, guide, channel, System.currentTimeMillis());
     }
 
-    private static List<Program> displayPrograms(Guide preview, Guide complete, Channel channel) {
+    private static List<Program> displayPrograms(Guide preview, Guide complete, Channel channel, long now) {
         List<Program> priority = programsFor(preview, channel);
-        return priority.isEmpty() ? programsFor(complete, channel) : priority;
+        List<Program> published = programsFor(complete, channel);
+        if (priority.isEmpty()) return published;
+        if (published.isEmpty()) return priority;
+        long day = dayStart(now);
+        return shouldUseNewDay(priority, published, day, EpgGuideDays.nextDay(day)) ? published : priority;
+    }
+
+    private static boolean shouldUseNewDay(List<Program> preferred, List<Program> other, long day, long nextDay) {
+        return EpgGuideDays.hasProgramsBetween(other, day, nextDay)
+                && !EpgGuideDays.hasProgramsBetween(preferred, day, nextDay);
     }
 
     private static List<Program> programsFor(Guide snapshot, Channel channel) {
@@ -358,7 +398,9 @@ final class EpgManager {
             Object token = next == null ? null : next.revision;
             Object priorityToken = priority == null ? null : priority.revision;
             if (token == revision && priorityToken == previewRevision
-                    && value == channel && now >= from && now < until) return title;
+                    && value == channel && now >= from && now < until) {
+                return manager != null && title.isEmpty() ? manager.currentProgramPlaceholder() : title;
+            }
             // Keep only the revision token, never an obsolete complete guide in a recycled row.
             revision = token;
             previewRevision = priorityToken;
@@ -369,7 +411,7 @@ final class EpgManager {
             if (next == null) return title;
             // Guides are sorted, immutable snapshots. Preserve first-active semantics
             // even for overlapping programmes; invalidate exactly at stop/next-start.
-            for (Program program : displayPrograms(priority, next, value)) {
+            for (Program program : displayPrograms(priority, next, value, now)) {
                 if (program.startMillis > now) { until = program.startMillis; break; }
                 if (program.isPlaying(now)) {
                     title = program.title;
@@ -377,7 +419,7 @@ final class EpgManager {
                     break;
                 }
             }
-            return title;
+            return title.isEmpty() ? manager.currentProgramPlaceholder() : title;
         }
     }
 
@@ -737,6 +779,8 @@ final class EpgManager {
     }
 
     private static void mergeGuide(Guide target, Guide incoming) {
+        long today = dayStart(System.currentTimeMillis());
+        long tomorrow = EpgGuideDays.nextDay(today);
         Map<String, List<String>> aliasesByChannel = new HashMap<String, List<String>>();
         for (Map.Entry<String, String> alias : incoming.channelByAlias.entrySet()) {
             List<String> aliases = aliasesByChannel.get(alias.getValue());
@@ -749,16 +793,36 @@ final class EpgManager {
         for (Map.Entry<String, List<Program>> entry : incoming.programsByChannel.entrySet()) {
             String channelId = entry.getKey();
             List<String> aliases = aliasesByChannel.get(channelId);
-            boolean duplicate = target.programsByChannel.containsKey(channelId);
-            if (!duplicate && aliases != null) {
+            String existingId = target.programsByChannel.containsKey(channelId) ? channelId : null;
+            if (existingId == null && aliases != null) {
                 for (String alias : aliases) {
-                    if (target.channelByAlias.containsKey(alias)) {
-                        duplicate = true;
-                        break;
-                    }
+                    existingId = target.channelByAlias.get(alias);
+                    if (existingId != null) break;
                 }
             }
-            if (duplicate) continue;
+            if (existingId != null) {
+                List<Program> previous = target.programsByChannel.get(existingId);
+                List<Program> incomingPrograms = entry.getValue();
+                String extraLogo = incoming.logosByChannel.get(channelId);
+                if (!target.logosByChannel.containsKey(existingId) && extraLogo != null && !extraLogo.isEmpty())
+                    target.logosByChannel.put(existingId, extraLogo);
+                if (previous == null) {
+                    // An earlier source may only have supplied the icon for this alias.
+                    target.programsByChannel.put(existingId, incomingPrograms);
+                    if (aliases != null) for (String alias : aliases)
+                        if (!target.channelByAlias.containsKey(alias)) target.channelByAlias.put(alias, existingId);
+                } else if (shouldUseNewDay(previous, incomingPrograms, today, tomorrow)) {
+                    // Keep prior history before the supplemental schedule starts.
+                    long firstStart = incomingPrograms.get(0).startMillis;
+                    List<Program> updated = new ArrayList<Program>();
+                    for (Program program : previous) {
+                        if (program.stopMillis <= firstStart) updated.add(program);
+                    }
+                    updated.addAll(incomingPrograms);
+                    target.programsByChannel.put(existingId, updated);
+                }
+                continue;
+            }
             target.programsByChannel.put(channelId, entry.getValue());
             target.channelByAlias.put(channelId, channelId);
             if (aliases != null) {
@@ -766,6 +830,22 @@ final class EpgManager {
             }
             String logo = incoming.logosByChannel.get(channelId);
             if (logo != null && logo.length() > 0) target.logosByChannel.put(channelId, logo);
+        }
+        // XMLTV <channel> icons are useful even when today's schedule is missing.
+        for (Map.Entry<String, String> logo : incoming.logosByChannel.entrySet()) {
+            String id = logo.getKey();
+            if (incoming.programsByChannel.containsKey(id) || logo.getValue().isEmpty()) continue;
+            List<String> aliases = aliasesByChannel.get(id);
+            String matched = id;
+            if (!target.programsByChannel.containsKey(id) && aliases != null) {
+                for (String alias : aliases) {
+                    String mapped = target.channelByAlias.get(alias);
+                    if (mapped != null) { matched = mapped; break; }
+                }
+            }
+            if (!target.logosByChannel.containsKey(matched)) target.logosByChannel.put(matched, logo.getValue());
+            if (aliases != null) for (String alias : aliases)
+                if (!target.channelByAlias.containsKey(alias)) target.channelByAlias.put(alias, matched);
         }
     }
 

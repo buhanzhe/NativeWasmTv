@@ -27,19 +27,56 @@ final class ChannelHealth {
     private String currentName="";private boolean scanItem,cancelled;
     private final ExecutorService worker=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"channel-health");t.setPriority(Thread.MIN_PRIORITY);return t;});
     private final AtomicInteger epoch=new AtomicInteger();private final Store store;private volatile boolean closed,allowed;private boolean draining;
+    private ChannelCatalog.Group[] pendingKeyCatalog;
     private volatile okhttp3.Call webCall;private volatile LiteEngine page;private volatile SniffedMediaProbe media;volatile int completed,total;volatile boolean scanning;
     ChannelHealth(Context c,Runnable update){context=c.getApplicationContext();changed=update;store=new Store(context);worker.execute(()->{try(Cursor rows=store.getReadableDatabase().rawQuery("SELECT id,status,source,checked FROM health",null)){while(rows.moveToNext())cache.putIfAbsent(rows.getString(0),new State(rows.getInt(1),rows.getInt(2),rows.getLong(3)));main.post(changed);}catch(Exception e){AppLog.w("ChannelHealth","Cache load failed",e);}});}
     private static final Map<Channel,String> keys=Collections.synchronizedMap(new WeakHashMap<Channel,String>());
     static String key(Channel c){String known=keys.get(c);if(known!=null)return known;try{java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");if(c.sourceCount()==0)digest.update((c.name+"|"+c.yangshipinPid+"|"+c.streamId).getBytes("UTF-8"));for(int i=0;i<c.sourceCount();i++){String value=c.sourceUrl(i);byte[] b=(value==null?"":value).getBytes("UTF-8");digest.update((byte)(b.length>>>24));digest.update((byte)(b.length>>>16));digest.update((byte)(b.length>>>8));digest.update((byte)b.length);digest.update(b);}StringBuilder s=new StringBuilder(64);final char[] hex="0123456789abcdef".toCharArray();for(byte b:digest.digest()){s.append(hex[(b&255)>>>4]);s.append(hex[b&15]);}String id=s.toString();keys.put(c,id);return id;}catch(Exception e){throw new IllegalStateException(e);}}
-    boolean bad(Channel c){State s=cache.get(key(c));return s!=null&&s.fresh()&&s.status<0;}
-    int source(Channel c,int fallback){State s=cache.get(key(c));return s!=null&&s.fresh()&&s.status>0&&s.source>=0&&s.source<c.sourceCount()?s.source:fallback;}
+    void prepareKeys(ChannelCatalog.Group[] groups) {
+        synchronized (queue) {
+            if (closed) return;
+            boolean queued = pendingKeyCatalog != null;
+            pendingKeyCatalog = groups;
+            if (!queued) worker.execute(this::preparePendingKeys);
+        }
+    }
+    private void preparePendingKeys() {
+        ChannelCatalog.Group[] groups;
+        synchronized (queue) {
+            groups = pendingKeyCatalog;
+            pendingKeyCatalog = null;
+        }
+        if (cache.isEmpty()) return;
+        for (ChannelCatalog.Group group : groups) {
+            for (Channel channel : group.channels) {
+                if (closed || groups != ChannelCatalog.GROUPS) return;
+                key(channel);
+            }
+        }
+        main.post(changed);
+    }
+
+    private State cached(Channel channel) {
+        String id = keys.get(channel);
+        return id == null ? null : cache.get(id);
+    }
+    boolean bad(Channel c){State s=cached(c);return s!=null&&s.fresh()&&s.status<0;}
+    int source(Channel c,int fallback){State s=cached(c);return s!=null&&s.fresh()&&s.status>0&&s.source>=0&&s.source<c.sourceCount()?s.source:fallback;}
     void success(Channel c,int source){
-        String id=key(c);State s=new State(1,source);
+        String id=keys.get(c);State s=new State(1,source);
+        if (id != null) recordSuccess(id, s);
+        else synchronized (queue) {
+            if (!closed) worker.execute(() -> recordSuccess(key(c), s));
+        }
+    }
+    private void recordSuccess(String id, State s) {
         synchronized(queue){
             if(closed)return;
-            State previous=cache.put(id,s);
+            State previous=cache.get(id);
+            if(previous!=null&&previous.checked>s.checked)return;
+            cache.put(id,s);
             if(queue.remove(id)!=null){complete(s);if(queue.isEmpty())finishScan();}
-            if(previous==null||previous.status!=1||previous.source!=source){worker.execute(()->save(id,s));main.post(changed);}
+            if(previous==null||previous.status!=1||previous.source!=s.source){worker.execute(()->save(id,s));main.post(changed);}
         }
     }
     private void save(String id,State s){try{ContentValues v=new ContentValues();v.put("id",id);v.put("status",s.status);v.put("source",s.source);v.put("checked",s.checked);store.getWritableDatabase().insertWithOnConflict("health",null,v,SQLiteDatabase.CONFLICT_REPLACE);}catch(Exception e){AppLog.w("ChannelHealth","Cache save failed",e);}}
@@ -54,15 +91,24 @@ final class ChannelHealth {
     }
     boolean busy(){synchronized(queue){return scanning||draining;}}
     void all(ChannelCatalog.Group[] groups){
+        if(closed||scanning)return;
+        LinkedHashMap<String,Channel> unique=new LinkedHashMap<>();
+        for (ChannelCatalog.Group group : groups) {
+            for (Channel channel : group.channels) {
+                String id = key(channel);
+                if (!unique.containsKey(id)) unique.put(id, channel);
+            }
+        }
         synchronized(queue){
             if(closed||scanning)return;
             boolean ready=allowed;pause();allowed=ready;queue.clear();completed=total=reused=scanGood=scanBad=scanUnknown=0;
             scanId=Math.max(scanId+1,System.currentTimeMillis());revision++;scanStarted=SystemClock.elapsedRealtime();scanFinished=0;currentName="";scanItem=false;cancelled=false;
-            HashSet<String> unique=new HashSet<>();
-            for(ChannelCatalog.Group g:groups)for(Channel c:g.channels){String id=key(c);if(!unique.add(id))continue;total++;
+            total=unique.size();
+            for(Map.Entry<String,Channel> entry:unique.entrySet()){
+                String id=entry.getKey();
                 State known=cache.get(id);
                 if(known!=null&&known.status>0&&known.fresh()){completed++;scanGood++;reused++;}
-                else queue.put(id,c);
+                else queue.put(id,entry.getValue());
             }
             scanning=!queue.isEmpty();if(!scanning)finishScan();
         }
@@ -71,6 +117,14 @@ final class ChannelHealth {
     private void complete(State state){if(scanId>0&&!scanning)return;completed++;if(scanning){if(state.status>0)scanGood++;else if(state.status<0)scanBad++;else scanUnknown++;}revision++;}
     private void finishScan(){if(scanning||scanFinished==0)scanFinished=SystemClock.elapsedRealtime();scanning=false;currentName="";scanItem=false;for(EntryCheck check:entries.values())check.cancel();entries.clear();revision++;}
     void neighbors(ChannelCatalog.Group[] groups,int group,int index){
+        synchronized (queue) {
+            if (closed || scanning) return;
+            int generation = epoch.get();
+            worker.execute(() -> enqueueNeighbors(groups, group, index, generation));
+        }
+    }
+    private void enqueueNeighbors(ChannelCatalog.Group[] groups, int group, int index, int generation) {
+        if (generation != epoch.get()) return;
         ArrayList<Channel> list=new ArrayList<>();int current=-1;
         if(group<0||group>=groups.length)return;
         if(groups[group].source==ChannelCatalog.SOURCE_FAVORITES){
@@ -82,11 +136,16 @@ final class ChannelHealth {
             }
         }
         if(current<0||current>=list.size()||list.size()<2)return;
+        LinkedHashMap<String,Channel> nearby = new LinkedHashMap<>();
+        for(int d=1;d<=3;d++)for(int sign:new int[]{-1,1}){
+            Channel c=list.get((current+sign*d%list.size()+list.size())%list.size());
+            if(c!=list.get(current))nearby.put(key(c),c);
+        }
         synchronized(queue){
-            if(scanning)return;
-            for(int d=1;d<=3;d++)for(int sign:new int[]{-1,1}){
-                Channel c=list.get((current+sign*d%list.size()+list.size())%list.size());String id=key(c);
-                State known=cache.get(id);if(c!=list.get(current)&&(known==null||!known.fresh()))queue.put(id,c);
+            if(closed||scanning||generation!=epoch.get())return;
+            for(Map.Entry<String,Channel> entry:nearby.entrySet()){
+                State known=cache.get(entry.getKey());
+                if(known==null||!known.fresh())queue.put(entry.getKey(),entry.getValue());
             }
         }
         start();
