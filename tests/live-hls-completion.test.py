@@ -18,7 +18,7 @@ class Check {
  int sourceRequestId=1,playRequestId=1,continuousHttpSourceRequestId=-1,recovered,completed,denied;boolean prepared=true,realtimeCastSource;Object catchupProgram;
  AtomicBoolean nativeForbidden=new AtomicBoolean();String streamUrl="https://test/live.m3u8";long duration;
  long seekableDuration(){return duration;}boolean isNormalPlaybackCompletion(long a,long b){return true;}
- void completeVideoPlayback(){completed++;}void hideLoading(){}void showChannelBar(String a,String b){}
+ void completeVideoPlayback(boolean natural){if(!natural)throw new AssertionError("Expected natural end");completed++;}void hideLoading(){}void showChannelBar(String a,String b){}
  void showPlaybackForbidden(Channel c){denied++;}boolean returnFromFailedSniffedPlayback(String s){return false;}
  boolean isResolvedHlsSource(String s){return s.endsWith(".m3u8");}
  void recoverStalledPlayback(int id,IMediaPlayer p,String reason){recovered++;}

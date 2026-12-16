@@ -12,7 +12,7 @@ mode=source[mode_start:source.index('\n    private ',mode_start+8)]
 java='''import java.io.IOException;
 public class VodReconnectCheck {
  static final String TAG="test";
- static class Log {static void i(String t,String s){}static void w(String t,String s,RuntimeException e){}}
+ static class AppLog {static void i(String t,String s){}static void w(String t,String s,RuntimeException e){}}
  static class Build {static class VERSION {static final int SDK_INT=19;}}
  static class Channel {boolean radio;}
  static class ITrackInfo {static final int MEDIA_TRACK_TYPE_AUDIO=2,MEDIA_TRACK_TYPE_VIDEO=1,MEDIA_TRACK_TYPE_TIMEDTEXT=3;}
@@ -29,6 +29,13 @@ public class VodReconnectCheck {
  int[] restartedTracks;
  int androidMp3FallbackRequestId=-1,playRequestId=1;
  boolean systemHls,systemMp3,systemDv,systemAtmos;int systemStarts;
+ Object catchupProgram;
+ static class Proxy {boolean canStartContinuousTs(String url){return false;}}Proxy proxy;
+ boolean useLegacyDash(String url){return false;}
+ boolean useLegacyFragmentedHls(String url){return false;}
+ boolean isExplicitAudioSource(String url){return false;}
+ boolean useContinuousTs(){return false;}
+ boolean isHttpHlsSource(String url){return systemHls;}
  boolean useSystemDolbyVisionPlayer(){return systemDv;}
  boolean useSystemAtmosPlayer(String url){return systemAtmos;}
  String playerEngine="ijk",decodeMode="auto";

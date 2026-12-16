@@ -67,6 +67,7 @@ class HdrOutputStateCheck {
     static class Blur {void clear() {}}
     interface Callback {void onVideoSurfaceCreated(SurfaceHolder h,Object s);default void onVideoSurfaceDestroyed(SurfaceHolder h,Object s){}}
     static class Buffers {
+        Object textureView;
         SurfaceHolder activeHolder; SurfaceView surfaceView=new SurfaceView();
         int videoWidth,videoHeight,sarNum=1,sarDen=1;
         int gpuBufferWidth,gpuBufferHeight;

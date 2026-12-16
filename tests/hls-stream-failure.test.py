@@ -11,13 +11,22 @@ progress+=method('    private final class UpstreamInputStream', '    private sta
 prefetch=method('    private List<String> prefetchGenericSegments(', '    private boolean genericStartupReady(')
 stream_predicate=method('    private boolean canStreamWithoutRewrite(', '    private void streamUpstream(')
 stream_headers=method('    private static void writeStreamingHeaders(', '    private static void writeError(').replace('writeStreamingHeaders(', 'realStreamingHeaders(')
-player_output=method('    private static boolean isPlayerDisconnect(', '    private ProxyResponse fetch(')
+player_output=method('    private static boolean isPlayerDisconnect(', '    private void writeLegacyDash(')
+player_output+=method('    private static final class PlayerOutputFailure ', '    private ProxyResponse fetch(')
+player_output+=method('    private boolean replayCacheable(', '    /**')
 java=r'''import java.io.*;import java.net.*;import java.util.*;import java.util.regex.*;import java.nio.charset.*;import java.util.concurrent.*;import java.util.concurrent.atomic.*;
 public class HlsStreamFailureCheck {
  static class Build {static class VERSION {static final int SDK_INT=19;}}
  static class VideoScreenshot {static boolean needsSegmentCache(){return true;}}
  static class android {static class os {static class Build {static class VERSION {static final int SDK_INT=19;}}}}
  boolean sourceVideoProbeEnabled,byteRangeMediaPlaylist,playbackSuspended,finiteMedia,metadataProbeMode;byte[] screenshotSegment;long lastMediaSegmentServedAt;
+ static final String LEGACY_DASH_PATH="/legacy-dash/";
+ static class Aliases {String resolve(String token){throw new AssertionError("unexpected legacy alias");}}
+ final Aliases playlistAliases=new Aliases();
+ void writeLegacyDash(String path,OutputStream output){throw new AssertionError("unexpected DASH");}
+ void writeLegacyTs(String url,OutputStream output){throw new AssertionError("unexpected legacy TS");}
+ boolean isPlaylistBody(byte[] b){return new String(b,UTF_8).startsWith("#EXTM3U");}
+ boolean isFiniteMediaPlaylist(String body){return body.contains("#EXT-X-ENDLIST");}
  String keyToken(String token){return null;}
  String decodeProxyToken(String token){return new String(Base64.decode(token,0),UTF_8);}
  boolean needsCmgDecrypt(String url){return false;}
@@ -44,7 +53,7 @@ public class HlsStreamFailureCheck {
  Throwable lastPlaybackFailure;
  AtomicLong upstreamDownloadedBytes=new AtomicLong(),streamedResponseBytes=new AtomicLong(),streamedResponseCount=new AtomicLong();
  ThreadLocal<byte[]> streamCopyBuffer=new ThreadLocal<byte[]>(){protected byte[] initialValue(){return new byte[65536];}};
- static class Log{static void e(String t,String m,Exception e){}static void i(String t,String m){}}
+ static class AppLog{static void e(String t,String m,Exception e){}static void i(String t,String m){}}
  static class SystemClock{static long now;static long elapsedRealtime(){return now;}static void sleep(long t){}}
  static class Base64{static final int URL_SAFE=0;static byte[] decode(String s,int flags){return "https://example.test/segment.mp4".getBytes(UTF_8);}}
  static class ProxyResponse{String contentType;byte[] body;}

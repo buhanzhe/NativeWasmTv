@@ -19,7 +19,7 @@ test = '''public class PlaybackProgressCheck {
  static class Player {boolean isPlaying(){return true;}}static class IjkMediaPlayer extends Player{}Player player=new Player();
  static final long PLAYBACK_RECOVERY_HEALTHY_RESET_MS=30000;
  static final String TAG="test";
- static class Log { static void i(String tag,String text){} }
+ static class AppLog { static void i(String tag,String text){} }
  void sample(long playbackPosition,long now) { BRANCH }
  static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
  public static void main(String[] args){

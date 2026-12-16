@@ -14,6 +14,7 @@ public SharedPreferences getSharedPreferences(String n,int mode){return prefs;}}
 'android/content/SharedPreferences.java':'''package android.content;import java.util.*;public class SharedPreferences {
 Map<String,String> map=new HashMap<>();public String getString(String k,String d){return map.containsKey(k)?map.get(k):d;}public Editor edit(){return new Editor();}
 public class Editor{Map<String,String> pending=new HashMap<>();public Editor putString(String k,String v){pending.put(k,v);return this;}public boolean commit(){map.putAll(pending);return true;}}}''',
+'xiao/bu/tv/RuntimeAbi.java':'''package xiao.bu.tv;class RuntimeAbi{static String current(){return BuildConfig.CJS_PLUGIN_ABI;}}''',
 'xiao/bu/tv/BuildConfig.java':'''package xiao.bu.tv;class BuildConfig{static String CJS_PLUGIN_ABI="arm64-v8a";}''',
 'xiao/bu/tv/TvbusPlugin.java':'package xiao.bu.tv;import java.io.*;class TvbusPlugin{'+validation+'}',
 'xiao/bu/tv/TvbusLiveConfig.java':'''package xiao.bu.tv;class TvbusLiveConfig{static String online(String s)throws java.io.IOException{if(!s.startsWith("https://"))throw new java.io.IOException("bad URL");return s;}}''',

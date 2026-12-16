@@ -10,7 +10,7 @@ start = source.index('            if (!windowContentActive || !player.isPlaying(
 end = source.index('            // API 14-15 MediaPlayer can render HLS', start)
 guard = source[start:end]
 reset_start=source.index('    private void resetPlaybackStallClock()')
-reset=source[reset_start:source.index('\n    @SuppressLint',reset_start)]
+reset=source[reset_start:source.index('\n    }',reset_start)+6]
 start = source.index('            boolean retrySoftwareDecode = activeSoftwareDecode')
 end = source.index(';', start)
 fallback = source[start:end] + '; return retrySoftwareDecode;'
@@ -34,6 +34,7 @@ String activePlayerStreamUrl="live",decodeMode="auto";
 static final String DECODE_MODE_AUTO="auto";
 static final long PLAYBACK_STALL_RECOVERY_MS=10000,NTV_CAST_STALL_RECOVERY_MS=5000;
 static final long PLAYBACK_RECOVERY_HEALTHY_RESET_MS=30000;
+long legacySlowDecodeSince,legacyFrameSampleAt;
 long lastPlaybackPosition=-1,lastPlaybackProgressAt,playbackHealthySince,lastPlaybackRecoveryAt;
 boolean playbackProgressObserved;int playbackRecoveryAttempts,playbackRecoverySourcesTried;
 long lastVideoOutputAt=100;int playRequestId=7,calls;boolean software;

@@ -22,6 +22,8 @@ class HlsProxyServer {
  static final Charset UTF_8=StandardCharsets.UTF_8;
  volatile boolean running=true,playbackSuspended;volatile int requests;int rewrites;CountDownLatch gate,started;
  final HlsStartupPlaylistCache startupPlaylists=new HlsStartupPlaylistCache(),resolvedPlaylists=new HlsStartupPlaylistCache();
+ Object cjsTransformer;
+ boolean knowsHlsPlaylist(String url){return knownHlsPlaylists.containsKey(url);}
  final Map<String,Boolean> knownHlsPlaylists=new HashMap<>();
  boolean needsSpecialDecrypt(String url){return url.contains("encrypted");}
  boolean needsCjsTransform(String url){return url.contains("plugin");}

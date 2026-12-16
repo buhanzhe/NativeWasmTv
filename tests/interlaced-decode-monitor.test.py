@@ -11,6 +11,7 @@ a=main.index('final boolean softwareDecode = DECODE_MODE_SOFTWARE');b=main.index
 choice=main[a:b].split('=',1)[1].strip()
 check=r"""package xiao.bu.tv;
 class MonitorCheck {
+ boolean useLegacyX86SoftwareDecode(){return false;}
  static class Build {static String FINGERPRINT="device-firmware";static class VERSION {static int SDK_INT;}static class VERSION_CODES {static final int JELLY_BEAN=16,KITKAT=19;}}
  static final String DECODE_MODE_SOFTWARE="software",DECODE_MODE_AUTO="auto";
  static class Description {int bitDepth=8;}

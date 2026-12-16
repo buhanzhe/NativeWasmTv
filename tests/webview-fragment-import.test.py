@@ -28,6 +28,10 @@ signatures = [
 constant=re.search(r'private static final Pattern CCTV_NAME\s*=.*?;',production,re.S).group(0)
 harness = r'''package xiao.bu.tv;
 import java.util.*;import java.io.*;import java.util.regex.*;
+class JsonChannelPlaylist {
+ static boolean isDocument(String text){return text.trim().startsWith("{");}
+ static ChannelCatalog.Group[] parseDocument(String text,String base){throw new AssertionError("Unexpected JSON input");}
+}
 class PlaylistManager {
 METHODS
  static void check(boolean value,String message){if(!value)throw new AssertionError(message);}

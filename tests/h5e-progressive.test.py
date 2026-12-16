@@ -22,7 +22,7 @@ public class H5eProgressiveCheck {
  static final int MAX_BUFFERED_RESPONSE_BYTES=1024*1024,TS_PACKET_SIZE=188,
    UPSTREAM_MAX_ATTEMPTS=3,CCTV_SEGMENT_MAX_ATTEMPTS=4,UPSTREAM_CONNECT_TIMEOUT_MS=100,
    CCTV_SEGMENT_READ_TIMEOUT_MS=5000;
- boolean running=true,ownsH5eWork,sourceVideoProbeEnabled;
+ boolean running=true,ownsH5eWork,sourceVideoProbeEnabled,playbackSuspended;
  Boolean h5eStreamingSupported;
  boolean failBody,failHeaders,wrongLength,unknownLength,hold=true;
  int opens;long lastMediaSegmentServedAt;String lastCctvRequestedUrl;byte[] screenshotSegment;
@@ -45,7 +45,7 @@ public class H5eProgressiveCheck {
  }
  static class Process {static final int THREAD_PRIORITY_FOREGROUND=0;static void setThreadPriority(int p){}}
  static class SystemClock {static long elapsedRealtime(){return System.nanoTime()/1000000;}}
- static class Log {static void i(String t,String m){}static void w(String t,String m,Throwable e){}}
+ static class AppLog {static void i(String t,String m){}static void w(String t,String m,Throwable e){}}
  static class NetworkClient {static void invalidateDns(String h){}}
  static class VideoScreenshot {static boolean needsSegmentCache(){return false;}}
  static class StreamingResponseException extends IOException {StreamingResponseException(IOException e){super(e);}}
@@ -142,6 +142,8 @@ signatures = ['    private synchronized boolean supportsH5eStreaming()',
               '    private static void awaitEncryptedTsDownload(',
               '    private void downloadEncryptedTs(',
               '    private void streamH5eSegment(',
+              '    private void streamH5eSegment(String originUrl, OutputStream output,boolean rawBody)',
+              '    private void writeRawProgressiveTs(',
               '    private void writeProgressiveTs(']
 java = java.replace('METHODS', '\n'.join(method(s) for s in signatures))
 with tempfile.TemporaryDirectory(prefix='ntv-h5e-progressive-') as temp:

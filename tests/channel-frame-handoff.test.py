@@ -28,9 +28,13 @@ class ViewGroup implements android.view.ViewParent {
  void removeView(FrameHandoffCheck.DirectVideoView v){v.detached=true;v.parent=null;}
 }
 class FrameLayout extends ViewGroup {
- static class LayoutParams {LayoutParams(){}LayoutParams(LayoutParams from){}}
+ static class LayoutParams {
+  int width,height,gravity,leftMargin,topMargin,rightMargin,bottomMargin;
+  LayoutParams(int w,int h,int g){width=w;height=h;gravity=g;}
+  void setMargins(int l,int t,int r,int b){leftMargin=l;topMargin=t;rightMargin=r;bottomMargin=b;}
+ }
  int indexOfChild(FrameHandoffCheck.DirectVideoView v){return 0;}
- void addView(FrameHandoffCheck.DirectVideoView v,int index,LayoutParams params){v.parent=this;}
+ void addView(FrameHandoffCheck.DirectVideoView v,int index,LayoutParams params){v.parent=this;v.params=params;}
 }
 class FrameHandoffCheck {
  static class WebSource {
@@ -66,7 +70,8 @@ class FrameHandoffCheck {
   DirectVideoView(){}
   DirectVideoView(FrameHandoffCheck owner){}
   android.view.ViewParent getParent(){return parent;}
-  FrameLayout.LayoutParams getLayoutParams(){return new FrameLayout.LayoutParams();}
+  FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(1280,720,17);
+  FrameLayout.LayoutParams getLayoutParams(){return params;}
   void setId(int id){}void setClickable(boolean clicked){}
   void setOnClickListener(java.util.function.Consumer<DirectVideoView> click){}
   void releaseOutput(){released=true;}
@@ -82,7 +87,7 @@ class FrameHandoffCheck {
   int getWidth(){return 1280;}void invalidate(){}android.view.ViewTreeObserver getViewTreeObserver(){return observer;}
   boolean isShown(){return true;}
   void post(Runnable run){posts.add(run);}
-  void postOnAnimation(Runnable run){post(run);}
+  void postOnAnimation(Runnable run){if(Build.VERSION.SDK_INT<16)throw new AssertionError("No animation callbacks on ICS");post(run);}
   void postDelayed(Runnable run,long delay){timeouts.add(run);}
   void removeCallbacks(Runnable run){posts.remove(run);timeouts.remove(run);}
   void draw(){if(observer.listener!=null)observer.listener.onPreDraw();List<Runnable> next=new ArrayList<>(posts);posts.clear();for(Runnable run:next)run.run();}
@@ -144,6 +149,18 @@ class FrameHandoffCheck {
   a.concealIncomingChannel(a.playRequestId+1,false);
   check(retained.detached&&a.retainedVideoFrame==a.videoView,"Rapid selection orphaned the old Surface");
   a.root.draw();check(!a.videoView.detached,"A stale reveal retired the current Surface");
+  Build.VERSION.SDK_INT=15;
+  a=new FrameHandoffCheck();retained=a.videoView;retained.params.setMargins(1,2,3,4);
+  a.retainedVideoFrame=retained;a.concealedVideoRequestId=a.playRequestId;a.stageIncomingSurface(retained);
+  FrameLayout.LayoutParams layout=a.videoView.params;
+  check(layout!=retained.params&&layout.width==1280&&layout.height==720&&layout.gravity==17
+    &&layout.leftMargin==1&&layout.topMargin==2&&layout.rightMargin==3&&layout.bottomMargin==4,
+    "ICS output replacement changed the picture geometry");
+  a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId);
+  check(!retained.detached&&!a.videoView.covered,"ICS revealed the surface too late or retired too early");
+  a.root.timeouts.get(a.root.timeouts.size()-1).run();
+  check(retained.detached&&retained.released&&!a.videoView.detached,"ICS did not retire only the outgoing output");
+  Build.VERSION.SDK_INT=19;
   a=new FrameHandoffCheck();a.switchBrowsingChannel(1);Runnable stale=a.pendingChannelListSelection;
   a.switchBrowsingChannel(2);stale.run();check(a.switches==0&&a.videoView.covered,"Stale menu selection changed presentation");
   a.root.draw();check(a.switches==1&&a.currentChannelIndex==2&&a.videoView.covered,"Latest selection exposed outgoing output");

@@ -11,7 +11,7 @@ import java.util.*;
 class Surface {String name;Surface(String n){name=n;}}
 class MediaCrypto {}
 class Build {static class VERSION {static int SDK_INT=31;}}
-class Log {static void w(String tag,String text,Throwable error){}}
+class AppLog {static void w(String tag,String text,Throwable error){}}
 class MediaFormat {Map<String,Object> map=new HashMap<>();void setInteger(String k,int n){map.put(k,n);}int getInteger(String k){return (Integer)map.get(k);}String getString(String k){return (String)map.get(k);}boolean containsKey(String k){return map.containsKey(k);}}
 class MediaCodec {
  int calls,resets,accept=3;boolean configureThrows,failGpu,failReset;String name="test.hardware";Surface target;

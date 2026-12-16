@@ -21,7 +21,7 @@ java=r'''class SniffEofCheck {
  boolean prepared=true,realtimeCastSource,retained=true;Object catchupProgram;Channel channel=new Channel();
  long seekableDuration(){return player.duration;}
  boolean isNormalPlaybackCompletion(long duration,long position){return position>=duration-1000;}
- void completeVideoPlayback(){completed++;}void hideLoading(){}void showChannelBar(Object c,String message){}
+ void completeVideoPlayback(boolean natural){if(!natural)throw new AssertionError("Expected natural end");completed++;}void hideLoading(){}void showChannelBar(Object c,String message){}
  void showPlaybackForbidden(Object c){denied++;}void recoverStalledPlayback(int id,IMediaPlayer p,String reason){recoveries++;}
  boolean returnFromFailedSniffedPlayback(String reason){if(retained){fallbacks++;return true;}return false;}
  IMediaPlayer.OnCompletionListener listener(){return CALLBACK;}

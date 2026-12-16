@@ -5,12 +5,16 @@ root=Path(__file__).resolve().parents[1]
 source=(root/'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text(encoding='utf-8')
 a=source.index('    private final Runnable updateVideoInfo =');b=source.index('    private static final class BrowserImageDownload',a)
 ticker=source[a:b]
-a=source.index('    private void scheduleVideoInfoRefresh()');b=source.index('    @SuppressLint',a)
+a=source.index('    void scheduleVideoInfoRefresh()');b=source.index('\n    }',a)+6
 schedule=source[a:b]
 a=source.index('    private boolean sourceMetadataProbeNeeded()');b=source.index('    private float debugInfoHeightFactor()',a)
 policy=source[a:b]
 java="""import java.util.*;
 public class DebugRefreshCheck {
+ static class Plugin {boolean visible(){return true;}}
+ static class Page {boolean isPageVisible(){return true;}}
+ Plugin jarChannelRuntime;Page webSourceView;int healthUpdates;
+ void updateChannelHealth(){healthUpdates++;}
  static class View {boolean attached;ArrayList<Runnable> queue=new ArrayList<>();long delay;View(boolean a){attached=a;}
   void removeCallbacks(Runnable r){queue.removeIf(x->x==r);}void post(Runnable r){if(attached)queue.add(r);}
   void postDelayed(Runnable r,long ms){delay=ms;post(r);}void step(){queue.remove(0).run();}}
@@ -28,6 +32,10 @@ public class DebugRefreshCheck {
   for(int n=0;n<4;n++){a.root.step();check(a.refreshes==n+1,"Detached label stopped refresh");check(a.root.queue.size()==1&&a.root.delay==1000,"Refresh period differs");}
   a.active=false;a.root.step();check(a.root.queue.isEmpty(),"Stopped player retained ticker");
   a.liteWebPlayback=new Object();a.scheduleVideoInfoRefresh();a.root.step();check(a.root.queue.size()==1,"Light browser playback must keep ticker");a.liteWebPlayback=null;a.root.step();check(a.root.queue.isEmpty(),"Closed light browser retained ticker");
+  check(a.healthUpdates>0,"Ticker did not check channel health");
+  a.jarChannelRuntime=new Plugin();a.scheduleVideoInfoRefresh();a.root.step();check(a.root.queue.size()==1,"Plugin lost debug ticker");
+  a.jarChannelRuntime=null;a.webSourceView=new Page();a.root.step();check(a.root.queue.size()==1,"Web page lost debug ticker");
+  a.webSourceView=null;a.root.step();check(a.root.queue.isEmpty(),"Closed page retained ticker");
   check(!a.sourceMetadataProbeNeeded()&&a.reads==0,"Probe before prepare/first frame");a.prepared=true;
   check(!a.sourceMetadataProbeNeeded()&&a.reads==0,"Probe before first frame");a.videoRenderingStarted=true;
   for(float cpu:new float[]{-1,0,49.9f,50,90}){a.cpu=cpu;check(a.sourceMetadataProbeNeeded()==(cpu>=0&&cpu<50),"CPU probe threshold differs: "+cpu);}

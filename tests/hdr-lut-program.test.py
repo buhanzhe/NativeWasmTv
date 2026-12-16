@@ -21,7 +21,7 @@ class GLES20 {
   if(loc%100==1)videoUnit=value;if(loc%100==2)lutUnit=value;
  }
 }
-class Log{static void w(String tag,String text,Throwable error){}}
+class AppLog{static void w(String tag,String text,Throwable error){}}
 class HdrDisplayPolicy{static String sdrShader(String reference,int transfer){return "SDR"+transfer;}}
 class HdrSdrCurve {
  static boolean failBind,slow;int bound,released;

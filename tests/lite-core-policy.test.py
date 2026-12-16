@@ -199,6 +199,9 @@ with tempfile.TemporaryDirectory() as folder:
     activity=(root/'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text('utf8')
     at=activity.index('    private static boolean isDirectHttpMediaSource(')
     classify=activity[at:activity.index('\n    }',at)+6]
+    for signature in ('    private static boolean isVideoFilePath(', '    private static String httpMediaPath('):
+        at=activity.index(signature)
+        classify+=activity[at:activity.index('\n    }',at)+6]
     stubs={
         'android/os/SystemClock.java':'package android.os;public class SystemClock {public static long elapsedRealtime(){return System.nanoTime()/1000000;}}',
         'android/util/Log.java':'package android.util;public class Log {public static int i(String t,String m){return 0;}}',

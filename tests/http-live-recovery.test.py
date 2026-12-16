@@ -15,7 +15,7 @@ java = r'''
 class HttpLiveRecoveryCheck {
  static final String TAG="test";static final int PLAYBACK_RECOVERY_MAX_ATTEMPTS=5;
  static class SystemClock {static long elapsedRealtime(){return 1234;}}
- static class Log {static void w(String a,String b){}}
+ static class AppLog {static void w(String a,String b){}}
  static class Channel {String name="刀刀";}
  static class Queue {Runnable next;long delay;void postDelayed(Runnable r,long d){next=r;delay=d;}void run(){Runnable r=next;next=null;r.run();}}
  Queue channelBar=new Queue();int playRequestId=7,continuousHttpSourceRequestId=7,continuousHttpRefreshScheduledRequest=-1,stallRecoveryRequestId=-1;

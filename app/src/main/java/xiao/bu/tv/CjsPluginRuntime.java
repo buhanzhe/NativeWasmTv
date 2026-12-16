@@ -338,20 +338,33 @@ public final class CjsPluginRuntime {
             if (!hasCatalog()) return;
             for (String id : states.keySet()) if (isInstalled(id)) installed.add(id);
         }
-        // Each install owns INSTALL_LOCK separately. A foreground first install
-        // need not wait for the whole background batch of unrelated sites.
-        // Keep imported descriptors/branches; only explicit refresh replaces them.
         for (String id : installed) {
-            try { installOrUpdate(id); }
+            try { checkInstalledSite(id); }
             catch (Exception error) { AppLog.w(TAG, "Startup site update failed: " + id, error); }
         }
+    }
+    private static void checkInstalledSite(String id) throws Exception {
+        // An offline site's startup probe must not hold up another channel's first install.
+        String config;
+        synchronized (CjsPluginRuntime.class) {
+            config = state(id).entry.getString("config");
+        }
+        JSONObject probe = downloadSiteProbe(config);
+        synchronized (INSTALL_LOCK) {
+            // An import or explicit refresh may have switched branches during the request.
+            if (!config.equals(state(id).entry.getString("config")) || !isInstalled(id)) return;
+            installOrUpdate(id, probe);
+        }
+    }
+    private static JSONObject downloadSiteProbe(String config) throws Exception {
+        return new JSONObject(new String(download(cacheBustedUrl(online(config)),
+                MAX_COMPONENT_CONFIG_BYTES), "UTF-8"));
     }
     private static String installOrUpdate(String id, JSONObject discovered) throws Exception {
         synchronized (INSTALL_LOCK) {
             ensureCatalog();
             State s = state(id);
-            JSONObject probe = discovered != null ? discovered : new JSONObject(new String(download(cacheBustedUrl(
-                    online(s.entry.getString("config"))), MAX_COMPONENT_CONFIG_BYTES), "UTF-8"));
+            JSONObject probe = discovered != null ? discovered : downloadSiteProbe(s.entry.getString("config"));
             if (!id.equals(probe.optString("id")) || probe.optInt("v") < 1) throw new IOException("站点配置无效");
             int version = probe.getInt("v");
             int active = preferences().getInt(pref(s, "active"), 0);

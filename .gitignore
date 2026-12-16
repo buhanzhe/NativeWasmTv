@@ -39,6 +39,7 @@ scripts/*
 !/tests/ui-performance.test.py
 !/tests/guangdian-legacy-hls.test.py
 !/tests/ijk-stream-metrics.test.py
+!/tests/broadcast-refill.test.py
 !/tests/lite-worker-budget.test.py
 !/tests/lite-fetch-streams.test.py
 !/tests/lite-media-reactivity.test.js

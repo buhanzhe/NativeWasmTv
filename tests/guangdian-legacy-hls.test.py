@@ -14,6 +14,7 @@ playback = (root / 'app/src/main/java/xiao/bu/tv/LiteWebPlayback.java').read_tex
 start = playback.index('    boolean adopt(Host foreground)')
 adopt = playback[start:playback.index('    static boolean supported()', start)]
 java = r'''package xiao.bu.tv;import java.util.*;
+class TlsCompat {static boolean ignoresCertificateErrors(){return true;}}
 class Check {
  static void ok(boolean value,String why){if(!value)throw new AssertionError(why);}
  interface Host{String userAgent(String page,String fallback);void stream(String url,boolean temporary,boolean localMse,Map<String,String> headers);}

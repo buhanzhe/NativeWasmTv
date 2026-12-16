@@ -107,7 +107,7 @@ class HdrLutVolumeTest {
 }'''
 with tempfile.TemporaryDirectory() as directory:
     out=Path(directory)
-    for file,source in [('xiao/bu/tv/BuildConfig.java','package xiao.bu.tv; final class BuildConfig{static final boolean HDR_LUT_TEST_128=false;}'),('android/opengl/GLES20.java',gl),('android/util/Log.java','package android.util; public class Log{public static int w(String t,String m,Throwable e){return 0;}}'),('xiao/bu/tv/HdrLutVolumeTest.java',test)]:
+    for file,source in [('xiao/bu/tv/BuildConfig.java','package xiao.bu.tv; final class BuildConfig{static final boolean HDR_LUT_TEST_128=false;}'),('android/opengl/GLES20.java',gl),('xiao/bu/tv/AppLog.java','package xiao.bu.tv; public class AppLog{public static int w(String t,String m,Throwable e){return 0;}}'),('xiao/bu/tv/HdrLutVolumeTest.java',test)]:
         path=out/file;path.parent.mkdir(parents=True,exist_ok=True);path.write_text(source,encoding='utf-8')
     sources=[str(path) for path in out.rglob('*.java')]+[str(root/'app/src/main/java/xiao/bu/tv/HdrToneMapLut.java')]
     subprocess.run([str(java/'javac.exe'),'-encoding','UTF-8','-d',str(out)]+sources,check=True)

@@ -2078,6 +2078,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
             @Override
             public void onVideoSurfaceDestroyed(SurfaceHolder holder, Surface surface) {
+                if (legacyIjkSurface == surface) legacyIjkSurface = null;
                 if (target != videoView || videoView.getVideoSurface() != surface) {
                     return;
                 }
@@ -2097,6 +2098,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         });
     }
 
+    // ICS SurfaceTexture can retain the CPU producer even after IJK releases its window.
+    private Surface legacyIjkSurface;
     private DirectVideoView standbyVideoView, retiringVideoView;
     private boolean beginPhoneSurfaceSwipe(float x,float y) {
         if (Build.VERSION.SDK_INT < 24 || lowResourceDevice || isTelevisionDevice()
@@ -8078,7 +8081,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                                         : !CjsSource.isSource(siteId) && CjsPluginRuntime.isInstalled(siteId))) {
                                 // A cancelled old install must not fail the newly selected
                                 // channel, or block a plugin that is now available locally.
-                                startChannel(currentChannelIndex);
+                                resumeChannelAfterCjsInstall();
                                 return;
                             }
                             if (isPluginDownloadNetworkError(error)
@@ -8093,7 +8096,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                                         if (pendingCjsChannelIndex < 0 || isFinishing()
                                                 || startupMaintenanceDestroyed || multimediaSuspended
                                                 || !TextUtils.equals(installTarget, pendingPluginTimingTarget)) return;
-                                        startChannel(currentChannelIndex);
+                                        resumeChannelAfterCjsInstall();
                                     }
                                 };
                                 root.postDelayed(pendingCjsInstallRetry, retry == 1 ? 1000L : 2500L);
@@ -8126,11 +8129,23 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         }
                         AppLog.i(TAG, "CJS plugin activated version=" + version);
                         pendingPluginTimingMs = Math.max(0, SystemClock.elapsedRealtime() - pendingPluginTimingStart);
-                        startChannel(currentChannelIndex);
+                        resumeChannelAfterCjsInstall();
                     }
                 });
             }
         }, "cjs-plugin-install").start();
+    }
+
+    private void resumeChannelAfterCjsInstall() {
+        // The pending selection can change while the shared installer is running.
+        // Resume the current request, including quick-play URLs outside the catalog.
+        boolean previous = openingQuickChannel;
+        openingQuickChannel = quickChannel != null;
+        try {
+            startChannel(currentChannelIndex);
+        } finally {
+            openingQuickChannel = previous;
+        }
     }
 
     private static boolean isPluginDownloadNetworkError(Throwable error) {
@@ -9978,6 +9993,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         // App-to-app casting carries IJK-specific transport options.
         if (isNtVCastSource(streamUrl) || useLegacyDash(streamUrl)) return 0;
         if (PLAYER_ENGINE_SYSTEM.equals(playerEngine)) return channel.radio||isExplicitAudioSource(streamUrl) ? 2 : 1;
+        if (useLegacyFragmentedHls(streamUrl)) return 0;
         // The framework honors document-provider descriptor offsets.
         if (streamUrl.startsWith("content://")) return channel.radio ? 2 : 1;
         if (useContinuousTs() && !forceSoftwareDecode && !DECODE_MODE_SOFTWARE.equals(decodeMode)
@@ -10071,8 +10087,17 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 && isHttpHlsSource(streamUrl);
     }
 
-    private static boolean useLegacyDash(String streamUrl) {
-        return Build.VERSION.SDK_INT <= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
+    private boolean useLegacyFragmentedHls(String url) {
+        return Build.VERSION.SDK_INT <= 15 && !PLAYER_ENGINE_SYSTEM.equals(playerEngine)
+                && DECODE_MODE_AUTO.equals(decodeMode)
+                && proxy != null && proxy.hasHlsInitMap() && isHttpHlsSource(url);
+    }
+
+    private boolean useLegacyDash(String streamUrl) {
+        // The bundled IJK build has no MPD demuxer. Keep explicit system playback on newer
+        // devices, and use the existing bounded H.264/AAC bridge for automatic and IJK mode.
+        return (Build.VERSION.SDK_INT <= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
+                || !PLAYER_ENGINE_SYSTEM.equals(playerEngine))
                 && LegacyDashHls.isManifestUrl(streamUrl);
     }
 
@@ -10106,7 +10131,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
 
     private void startAndroidMediaPlayer(final Channel channel, final String streamUrl,
             boolean forceSoftwareDecode, final boolean systemVideo, final long resumePositionMs) throws IOException {
-        final boolean needsVideoSurface = !isAudioOnlyPluginVod(streamUrl);
+        final boolean needsVideoSurface = !isAudioOnlyPluginVod(streamUrl)
+                && (systemVideo || Build.VERSION.SDK_INT > 15);
         final boolean hls = isHttpHlsSource(streamUrl);
         final boolean legacyTs = LEGACY_TS_COMPATIBILITY_ENABLED && useContinuousTs()
                 && hls && systemVideo && !channel.radio && catchupProgram == null && proxy != null
@@ -10124,6 +10150,16 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
             updateLoadingStatus("等待系统解码器释放");
             return;
+        }
+        if (needsVideoSurface && Build.VERSION.SDK_INT <= 15 && legacyIjkSurface != null
+                && legacyIjkSurface == videoView.getVideoSurface()) {
+            // Reusing this queue for Stagefright fails with "already connected (cur=2, req=3)".
+            // Preserve the outgoing buffer until the new decoder actually renders a frame.
+            legacyIjkSurface = null;
+            if (retainedVideoFrame != videoView) retireRetainedChannelOutput();
+            retainedVideoFrame = videoView;
+            concealedVideoRequestId = playRequestId;
+            stageIncomingSurface(videoView);
         }
         if (proxy != null) {
             proxy.beginPlaybackAttempt();
@@ -10205,6 +10241,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                     if (nextPlayer.getVideoWidth() > 0 && nextPlayer.getVideoHeight() > 0
                             && playbackProgressObserved && !buffering && nextPlayer.isPlaying())
                         markAndroidHlsVideoReady(nextPlayer, channel, sourceRequestId);
+                    // Stagefright on ICS may accept only the audio track of an MP4.
+                    // A moving audio clock with no video size must not mask a missing decoder.
+                    else if (shouldRetryLegacyMp4(nextPlayer, streamUrl, resumePositionMs))
+                        retryLegacyVideo(channel, streamUrl, sourceRequestId, resumePositionMs);
                 }, 1500L);
                 final long preparedAt = SystemClock.elapsedRealtime();
                 channelBar.postDelayed(new Runnable() {
@@ -10295,6 +10335,14 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 return true;
             }
             if (retryWarmedSource(sourceRequestId)) return true;
+            if ((what == -1010 || extra == -1010) && useLegacyFragmentedHls(streamUrl)
+                    && !proxy.wasPlaybackForbidden()) {
+                channelBar.post(() -> {
+                    if (player != mediaPlayer || sourceRequestId != playRequestId) return;
+                    retryLegacyVideo(channel, streamUrl, sourceRequestId, resumePositionMs);
+                });
+                return true;
+            }
             if (!SystemPlaybackError.crashed(what) && !PlaybackHttpError.isForbidden(what, extra)
                     && (proxy == null || !proxy.wasPlaybackForbidden())
                     && retryVideoFileClassification(channel, streamUrl, sourceRequestId)) return true;
@@ -10374,6 +10422,28 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             }
             if (error instanceof IOException) throw (IOException) error;
             throw new IOException("系统播放器无法打开此媒体，可在高级设置中切换定制 IJK", error);
+        }
+    }
+
+    private boolean shouldRetryLegacyMp4(AndroidMediaPlayer expected, String url, long resumeMs) {
+        return useAndroidMp4Player(Build.VERSION.SDK_INT, url)
+                && !PLAYER_ENGINE_SYSTEM.equals(playerEngine) && DECODE_MODE_AUTO.equals(decodeMode)
+                && windowContentActive && !isFinishing() && !audioOnlyPlayback && !buffering
+                && expected.isPlaying() && expected.getVideoWidth() == 0 && expected.getVideoHeight() == 0
+                && expected.getCurrentPosition() >= resumeMs + 500L;
+    }
+
+    private void retryLegacyVideo(Channel channel, String url, int request, long resumeMs) {
+        if (decodeMemoryLow()) {
+            stopForDecodeLimit(DECODE_MEMORY_LOW);
+            return;
+        }
+        try {
+            AppLog.i(TAG, "Retrying unsupported legacy video with IJK request=" + request);
+            startIjkPlayer(channel, url, true, !isHttpHlsSource(url) && url.equals(directHttpMediaUrl),
+                    null, resumeMs);
+        } catch (IOException | RuntimeException error) {
+            failPlayerStartup(request, player, "视频解码失败，请降低清晰度或切换线路", error.toString());
         }
     }
 
@@ -10819,6 +10889,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         // Explicit audio broadcasts need neither a video-sized probe nor a
         // multi-second first-play queue. Keep refill buffering for network stalls.
         final boolean liveRadioStartup = radioChannel && bufferedHttpMedia && !genericLiveHls;
+        // A direct HTTP TS feed can run at exactly the broadcast rate. A small
+        // underrun should not immediately cost five seconds of live playback.
+        // IJK doubles subsequent refill targets up to the existing 5 s cap.
+        final boolean directHttpTs = bufferedHttpMedia && !radioChannel && !finiteHls
+                && !genericLiveHls && !virtualMseSource && mediaPath != null
+                && mediaPath.regionMatches(true, mediaPath.length() - 3, ".ts", 0, 3);
         // These live services already reserve startup segments in the proxy.
         // Start on a one-second A/V queue, then grow to the selected refill
         // reserve; waiting for the full stable reserve duplicates startup work.
@@ -10871,7 +10947,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         : genericLiveHls ? Math.min(500,liveIjkFirstBufferMs())
                         : cctvSource ? liveIjkFirstBufferMs()
                         // Extensionless HTTP IPTV is not necessarily HLS. Prime
-                        // only the first A/V queue; keep the 5s refill reserve.
+                        // only the first A/V queue and retain the 5s refill cap.
                         // This also starts HTTP VOD sooner without URL guessing
                         // or an extra network request to classify the container.
                         : bufferedHttpMedia ? 500 : 5000);
@@ -10879,6 +10955,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 realtimeCastSource ? 100 : virtualMseSource ? 1000
                         : compactPluginVod ? 1500
                         : liveRadioStartup ? 2000 : remoteCatalogPlayback ? 3000
+                        : directHttpTs ? 1000
                         : cctvSource || genericLiveHls ? liveIjkNextBufferMs() : 5000);
         nextPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "last-high-water-mark-ms",
                 // The original SDK already caps its own MSE forward buffer.
@@ -11011,6 +11088,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             SurfaceHolder holder = videoView.getVideoSurfaceHolder();
             if (holder != null) nextPlayer.setDisplay(holder);
             else nextPlayer.setSurface(videoView.getVideoSurface());
+            if (Build.VERSION.SDK_INT <= 15) legacyIjkSurface = videoView.getVideoSurface();
         }
         nextPlayer.setOnVideoSizeChangedListener(new IMediaPlayer.OnVideoSizeChangedListener() {
             @Override
@@ -18172,6 +18250,10 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 || outgoing != videoView || outgoing.isTextureOutput() || retiringVideoView != null
                 || !(outgoing.getParent() instanceof FrameLayout)) return;
 
+        stageIncomingSurface(outgoing);
+    }
+
+    private void stageIncomingSurface(DirectVideoView outgoing) {
         // Legacy SurfaceView adds the new media surface below the existing one.
         // The old buffer keeps its size and remains visible while the new decoder starts.
         FrameLayout parent = (FrameLayout) outgoing.getParent();
@@ -18183,8 +18265,11 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         outgoing.setId(View.NO_ID);
         outgoing.setClickable(false);
         videoView = incoming;
-        parent.addView(incoming, parent.indexOfChild(outgoing),
-                new FrameLayout.LayoutParams((FrameLayout.LayoutParams) outgoing.getLayoutParams()));
+        // The FrameLayout.LayoutParams copy constructor is unavailable on ICS.
+        FrameLayout.LayoutParams old = (FrameLayout.LayoutParams) outgoing.getLayoutParams();
+        FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(old.width, old.height, old.gravity);
+        layout.setMargins(old.leftMargin, old.topMargin, old.rightMargin, old.bottomMargin);
+        parent.addView(incoming, parent.indexOfChild(outgoing), layout);
         attachVideoSurfaceCallbacks(incoming);
         root.removeCallbacks(retainedChannelOutputTimeout);
         root.postDelayed(retainedChannelOutputTimeout, 30000L);
@@ -18238,10 +18323,12 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             if (!audioOnlyPlayback && retainedVideoFrame != null && retainedVideoFrame != videoView
                     && retainedVideoFrame != retiringVideoView) {
                 final DirectVideoView outgoing = retainedVideoFrame;
-                root.postOnAnimation(() -> {
+                Runnable retire = () -> {
                     if (retainedVideoFrame == outgoing && ownsChannelPresentation(requestId))
                         retireRetainedChannelOutput();
-                });
+                };
+                if (Build.VERSION.SDK_INT >= 16) root.postOnAnimation(retire);
+                else root.postDelayed(retire, 32L);
             } else retireRetainedChannelOutput();
         }
         if (!isWaitingForIncomingFrame(requestId)) {

@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as folder:
               Host h=new Host();TvUiMenu window=new TvUiMenu();TvUiSettingsMenu menu=new TvUiSettingsMenu(h,window);
               String[] categories=menu.initial().getStringArray("categories");ok(categories.length==9);ok(categories[8].equals("版本信息"));
               for(int c=0;c<categories.length;c++){String[] rows=menu.options(c).getStringArray("items");ok(rows.length>0);for(int i=0;i<rows.length;i++)menu.action(c,i);}
-              ok(categories[7].equals("网页配置"));ok(menu.options(7).getStringArray("items").length==9);ok(menu.options(7).getStringArray("items")[6].equals("加载图片"));menu.action(7,4);ok(h.where.equals("browser:4"));
+              ok(categories[7].equals("网页配置"));ok(menu.options(7).getStringArray("items").length==10);ok(menu.options(7).getStringArray("items")[9].equals("忽略证书错误"));ok(menu.options(7).getStringArray("items")[6].equals("加载图片"));menu.action(7,4);ok(h.where.equals("browser:4"));
               Bundle sources=menu.options(0);ok(sources.getStringArray("items").length==3&&sources.getInt("selected")==2);menu.action(0,1);ok(h.source==1);
               int ratio=1;ok(menu.options(ratio).getInt("selected")==4);menu.action(ratio,2);ok(h.key.equals("videoScaleMode")&&h.value.equals("18:9"));menu.action(ratio,3);ok(h.value.equals("16:9"));menu.action(ratio,4);ok(h.value.equals("4:3"));menu.action(ratio,5);ok(h.value.equals("fill"));h.state.putString("ratio","fill");ok(menu.options(ratio).getInt("selected")==5);
               int decode=2;ok(menu.options(decode).getInt("selected")==2);menu.action(decode,1);ok(h.key.equals("decodeMode")&&h.value.equals("hardware"));
@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory() as folder:
               h.key="unchanged";h.where=null;menu.action(6,9);menu.action(6,10);ok(h.key.equals("unchanged")&&h.where==null);
               ok(menu.options(7).getStringArray("items")[3].equals("浏览器 UA"));
               h.state.putBoolean("liteBrowserSupported",true);ok(menu.options(6).getStringArray("items").length==9);
-              ok(menu.options(7).getStringArray("items").length==10&&menu.options(7).getStringArray("items")[6].equals("网页内核"));
+              ok(menu.options(7).getStringArray("items").length==11&&menu.options(7).getStringArray("items")[10].equals("忽略证书错误")&&menu.options(7).getStringArray("items")[6].equals("网页内核"));
               menu.action(7,3);ok(h.where.equals("browser:3"));menu.action(7,6);ok(h.where.equals("browser:6"));
               h.state.putBoolean("liteBrowserSupported",false);ok(menu.options(6).getStringArray("items").length==9);
               menu.action(6,6);ok(h.key.equals("rememberChannelSource")&&h.value.equals(true));h.state.putBoolean("rememberChannelSource",true);menu.action(6,6);ok(h.value.equals(false));
@@ -99,13 +99,15 @@ with tempfile.TemporaryDirectory() as folder:
             browser.action(9,0);ok(Boolean.FALSE.equals(bh.last.get("webViewAutoPlay"))&&browser.options(9).getInt("selected")==0);
             browser.action(9,1);ok(Boolean.TRUE.equals(bh.last.get("webViewAutoPlay"))&&browser.options(9).getInt("selected")==1);
             bh.state.putBoolean("liteBrowserSupported",false);
-            String[] visible=browser.initial(9,true).getStringArray("categories");ok(visible.length==9&&visible[6].equals("加载图片")&&visible[8].equals("自动播放"));
-            ok(browser.initial(9,true).getInt("category")==8);
+            String[] visible=browser.initial(9,true).getStringArray("categories");ok(visible.length==10&&visible[9].equals("忽略证书错误")&&visible[6].equals("加载图片")&&visible[8].equals("自动播放"));
+            ok(browser.initial(10,true).getInt("category")==9);
             browser.action(6,1);ok(Boolean.TRUE.equals(bh.last.get("webViewLoadImages"))&&bh.last.get("webSourceEngine")==null);
             browser.action(8,0);ok(Boolean.FALSE.equals(bh.last.get("webViewAutoPlay")));
+            browser.action(9,0);ok(Boolean.FALSE.equals(bh.last.get("ignoreCertificateErrors")));
+            browser.action(9,1);ok(Boolean.TRUE.equals(bh.last.get("ignoreCertificateErrors")));
             int calls=bh.calls;
-            browser.action(9,0);browser.action(-1,0);browser.action(100,0);browser.action(0,-1);browser.action(0,999);ok(bh.calls==calls);browser.dismiss();ok(bh.backs==1);
-            System.out.println("PASS browser menu: all ten categories/options, autoplay, persisted selection, atomic mask patch, UA/version/scale, unsupported core and invalid inputs");
+            browser.action(10,0);browser.action(-1,0);browser.action(100,0);browser.action(0,-1);browser.action(0,999);ok(bh.calls==calls);browser.dismiss();ok(bh.backs==1);
+            System.out.println("PASS browser menu: all eleven categories/options, autoplay, persisted selection, atomic mask patch, UA/version/scale, unsupported core and invalid inputs");
             System.out.println("PASS 6 built-in themes and 5 complete menu action models, ratio/decoder/source/timeout/settings");
           }
         }'''

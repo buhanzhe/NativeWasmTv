@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess, tempfile
 root = Path(__file__).resolve().parents[1]
 files = {
-'android/util/Log.java': '''package android.util;public class Log{public static int i(String t,String m){return 0;}public static int w(String t,String m){return 0;}}''',
+'xiao/bu/tv/AppLog.java': '''package xiao.bu.tv;public class AppLog{public static int i(String t,String m){return 0;}public static int w(String t,String m){return 0;}}''',
 'xiao/bu/tv/TvbusLiveConfig.java': '''package xiao.bu.tv;class TvbusLiveConfig {
 static String online(String s)throws java.io.IOException{try{java.net.URI u=new java.net.URI(s);if((u.getScheme().equals("http")||u.getScheme().equals("https"))&&u.getHost()!=null)return s;}catch(Exception e){}throw new java.io.IOException("Invalid URL");}}''',
 'xiao/bu/tv/NetworkClient.java': '''package xiao.bu.tv;class NetworkClient {static java.net.HttpURLConnection openHttp1(java.net.URL u,int t)throws java.io.IOException{return (java.net.HttpURLConnection)u.openConnection();}}''',

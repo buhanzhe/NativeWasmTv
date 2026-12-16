@@ -5,14 +5,14 @@ import os,shutil,subprocess,tempfile
 root=Path(__file__).resolve().parents[1]
 source=(root/'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text(encoding='utf-8')
 start=source.index('    private void restoreForegroundPlayback(')
-end=source.index('\n    private int maxSoftwareVideoPixels',start)
+end=source.index('\n    }',start)+6
 method=source[start:end]
 java=r'''class RestoreCheck {
  interface IMediaPlayer {void seekTo(long value);void pause();}
  static class Player implements IMediaPlayer {long seek=-1;int pauses;public void seekTo(long p){seek=p;}public void pause(){pauses++;}}
  int playRequestId=9,foregroundResumeRequest=9,completions;long foregroundResumePosition=3750;
  boolean foregroundResumePaused,foregroundResumeCompleted;
- void completeVideoPlayback(){check(foregroundResumeRequest==-1&&!foregroundResumeCompleted,"completion was not consumed before callbacks");completions++;}
+ void completeVideoPlayback(boolean natural){check(!natural,"unexpected autoplay on resume");check(foregroundResumeRequest==-1&&!foregroundResumeCompleted,"completion was not consumed before callbacks");completions++;}
  METHOD
  static void check(boolean b,String s){if(!b)throw new AssertionError(s);}
  public static void main(String[] args){

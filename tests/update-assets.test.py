@@ -70,7 +70,7 @@ if os.name == 'nt':
         for name in names:
             (output/name.lower()).write_bytes(b'old apk')
             command=("$ErrorActionPreference='Stop';$OutputDirectory='"+quote(output)+"';"
-                     "$artifact=[pscustomobject]@{Name='"+name+"';Source='"+quote(apk)+"'};\n"+copy_steps)
+                     "$artifact=[pscustomobject]@{Name='"+name+"';Source='"+quote(apk)+"'};$source=$artifact.Source;\n"+copy_steps)
             subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',command],check=True)
             assert name in [p.name for p in output.iterdir()], name
             assert (output/name).read_bytes()==b'new apk'

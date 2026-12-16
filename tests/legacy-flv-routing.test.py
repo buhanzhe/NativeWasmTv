@@ -11,7 +11,7 @@ def method(name):
         depth += (source[end] == '{') - (source[end] == '}'); end += 1
     return source[start:end]
 methods = '\n'.join(method(name) for name in [
-    'int systemPlayerMode(', 'boolean canFallbackToSystemCodec(',
+    'int systemPlayerMode(', 'boolean canFallbackToSystemCodec(', 'boolean useLegacyFragmentedHls(',
     'boolean useSystemCodecFallback(', 'boolean useLegacyX86SoftwareDecode(', 'static boolean useAndroidHlsPlayer(',
     'static boolean useAndroidMp4Player(', 'static boolean useAndroidMp3Player('])
 software = re.search(r'final boolean softwareDecode = (.*?);', source[source.index('boolean hintedSoftware ='):], re.S).group(1)
@@ -27,7 +27,8 @@ class Check {
  static final String DECODE_MODE_SOFTWARE="software",DECODE_MODE_AUTO="auto",PLAYER_ENGINE_SYSTEM="system";
  String decodeMode="auto",playerEngine="ijk",systemCodecFallbackUrl;int androidMp3FallbackRequestId=-1,playRequestId=5,systemCodecFallbackRequestId=-1,queries;
  Boolean hardwareVideoDecoderAvailable=Boolean.FALSE;
- boolean continuousTsEnabled;Object catchupProgram;static class Proxy {boolean canStartContinuousTs(String url){return false;}}Proxy proxy;
+ boolean continuousTsEnabled;Object catchupProgram;
+ static class Proxy {boolean hasHlsInitMap(){return true;}boolean canStartContinuousTs(String url){return false;}}Proxy proxy;
  int missingCodecSoftwareRetryRequestId=-1,sourceRequestId=5;
  final java.util.concurrent.atomic.AtomicBoolean mpeg2SoftwareFallback=new java.util.concurrent.atomic.AtomicBoolean();
  void availableHardwareDecoderNames(){queries++;}
@@ -61,6 +62,9 @@ class Check {
    if(sdk<16){
     check(c.queries==0,"Unavailable MediaCodec API must not be enumerated");
     check(c.systemPlayerMode(video,"https://cdn.example/live.m3u8",false)==1,"Framework HLS preserved");
+    c.proxy=new Proxy();
+    check(c.systemPlayerMode(video,"https://cdn.example/parts.m3u8",false)==0,"Fragmented HLS must stay on IJK after release");
+    c.proxy=null;
     check(c.systemPlayerMode(video,"https://cdn.example/movie.mp4",false)==1,"Framework MP4 preserved");
     check(c.systemPlayerMode(video,"https://cdn.example/music.mp3",false)==2,"Framework MP3 preserved");
    }

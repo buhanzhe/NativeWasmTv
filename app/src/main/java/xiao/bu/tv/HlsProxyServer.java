@@ -440,6 +440,7 @@ final class HlsProxyServer implements Closeable {
     private volatile boolean selectedAtmos;
     private final PlaybackReplayCache replayCache;
     private volatile boolean finiteMedia;
+    private volatile boolean hasHlsInitMap;
     private volatile String sourceAudioCodec = "--";
     private volatile String sourceVideoMime = "";
     private final AtomicInteger startupCodecProbeAttempts = new AtomicInteger();
@@ -503,6 +504,7 @@ final class HlsProxyServer implements Closeable {
                         + (selectedVariantBandwidth / 1000) + " kbps" : "unknown";
     }
     boolean finiteMedia() { return finiteMedia; }
+    boolean hasHlsInitMap() { return hasHlsInitMap; }
     boolean selectedAtmos() { return selectedAtmos; }
     boolean selectedDolbyVision() { return DolbyFormats.isDolbyVision(selectedVideoCodecs); }
     String selectedVideoCodecs() { return selectedVideoCodecs; }
@@ -1576,6 +1578,11 @@ final class HlsProxyServer implements Closeable {
     private String rewritePlaylistContent(String policyUrl, String responseUrl, String body)
             throws IOException {
         verifyCatchupTimeline(responseUrl,body);
+        // ICS Stagefright cannot read fragmented MP4 from HLS. Remember the
+        // initialization segment from this session without a second HTTP probe.
+        if (android.os.Build.VERSION.SDK_INT <= 15 && body.contains("#EXT-X-MAP:")) {
+            hasHlsInitMap = true;
+        }
         synchronized(knownHlsPlaylists){knownHlsPlaylists.put(policyUrl,true);knownHlsPlaylists.put(responseUrl,true);}
         URI base = URI.create(responseUrl);
         body = body.replace("\r", "");

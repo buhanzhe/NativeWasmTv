@@ -51,5 +51,6 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([str(jdk/'java.exe'),'-cp',tmp+os.pathsep+str(android),'xiao.bu.tv.SelectionPolicyCheck'],check=True)
 main=(root/'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text('utf8')
 at=main.index('public void onStreamDiscovered(');body=main[at:main.index('public void onBrowserChannelList()',at)]
-assert body.index('rememberSniffedResource(resource)')<body.index('WebTvPlaybackPolicy.autoTakeoverAllowed'), 'Manual sniff list must remain available'
+assert 'WebTvPlaybackPolicy.autoTakeoverAllowed' in body
+assert body.index('rememberSniffedResource(resource)')<body.index('if (automaticTakeover'), 'Manual sniff list must remain available'
 print('PASS discovery remains available before the automatic-only guard')
