@@ -83,22 +83,14 @@ final class RadioUiCatalog {
                 false,input->read(input,limit));
     }
 
-    static void downloadVerifiedRelease(String url, String contentsUrl, String sourceUrl, File target, int bytes, String sha)
+    static void downloadVerifiedRelease(String[] routes, File target, int bytes, String sha)
             throws IOException {
-        Set<String> routes = new LinkedHashSet<>();
-        if (contentsUrl != null) routes.add(contentsUrl);
-        if (GithubProxy.isEnabled()) {
-            // Another GitHub resource can fail on a route that still serves this release file.
-            Collections.addAll(routes, GithubProxy.candidates(url, true));
-            routes.add(url);
-        }
-        if (sourceUrl != null) routes.add(sourceUrl);
-        if (routes.isEmpty()) routes.add(url);
-        int attemptMs = bytes >= 1024 * 1024 ? 15000 : 12000;
+        int limit = bytes > 0 ? bytes : InstalledPlugins.LIMIT;
+        int attemptMs = limit >= 1024 * 1024 ? 15000 : 12000;
         // Leave time for a second transfer even if the first route uses its full timeout.
         int timeoutMs = 2 * attemptMs + 2000;
-        if (routes.size() == 1) attemptMs = timeoutMs;
-        download(routes.toArray(new String[0]), bytes, timeoutMs, attemptMs, true, input -> {
+        if (routes.length == 1) attemptMs = timeoutMs;
+        download(routes, limit, timeoutMs, attemptMs, true, input -> {
             saveVerified(input, target, bytes, sha);
             return null;
         });
@@ -112,7 +104,8 @@ final class RadioUiCatalog {
             throw new IOException("无法校验插件 SHA-256", error);
         }
         try (FileOutputStream output = new FileOutputStream(target)) {
-            if (copy(new DigestInputStream(input, digest), output, bytes) != bytes)
+            int size = copy(new DigestInputStream(input, digest), output, bytes > 0 ? bytes : InstalledPlugins.LIMIT);
+            if (bytes > 0 && size != bytes)
                 throw new IOException("插件文件大小与发布清单不一致");
             if (!sha.equals(ByteString.of(digest.digest()).hex()))
                 throw new IOException("插件 SHA-256 校验失败");
@@ -127,6 +120,7 @@ final class RadioUiCatalog {
         long deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs;
         IOException last = null;
         for (String route : routes) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("下载已取消");
             int remaining = (int)(deadline - android.os.SystemClock.elapsedRealtime());
             if (remaining <= 0) break;
             HttpURLConnection connection = null;

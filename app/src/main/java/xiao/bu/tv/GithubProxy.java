@@ -71,6 +71,18 @@ final class GithubProxy {
         return candidates(url, false);
     }
 
+    /** A JAR is verified per response. An unrelated failed resource must not skip the user's mirror. */
+    static synchronized String[] jarRoutes(String url) {
+        String source = githubSource(url);
+        if (source == null) return new String[]{url};
+        if (!enabled) return new String[]{source};
+        java.util.LinkedHashSet<String> routes = new java.util.LinkedHashSet<>();
+        if (!DEFAULT_BASE_URL.equals(baseUrl)) routes.add(baseUrl + source);
+        java.util.Collections.addAll(routes, candidates(source, true));
+        routes.add(source);
+        return routes.toArray(new String[routes.size()]);
+    }
+
     static synchronized String[] candidates(String url, boolean includeRecentFailures) {
         String source = githubSource(url);
         if (source == null) return new String[] {url};

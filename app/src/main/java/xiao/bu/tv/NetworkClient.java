@@ -89,12 +89,16 @@ final class NetworkClient {
         return openBounded(url, timeoutMs, false);
     }
 
-    static HttpURLConnection openBounded(URL url, int timeoutMs, boolean http1) throws IOException {
-        OkHttpClient.Builder transport = sharedClient().newBuilder()
-                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .retryOnConnectionFailure(false);
-        if (http1) transport.protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1));
-        return new OkUrlFactory(transport.build()).open(url);
+    static HttpURLConnection openBounded(URL url, int timeoutMs, boolean verifiedRelease) throws IOException {
+        OkHttpClient.Builder transport = verifiedRelease ? releaseTransport()
+                : sharedClient().newBuilder().retryOnConnectionFailure(false);
+        return new OkUrlFactory(transport.callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()).open(url);
+    }
+
+    static OkHttpClient.Builder releaseTransport() {
+        // These are idempotent GETs. Reconnect a stale pooled socket within the route's call timeout.
+        return sharedClient().newBuilder().protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
+                .retryOnConnectionFailure(true);
     }
 
     static void invalidateDns(String hostname) {

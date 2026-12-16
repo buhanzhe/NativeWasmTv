@@ -475,11 +475,10 @@ final class JarChannelRuntime {
             }
             if(!jar.delete())throw new IOException("无法清理损坏插件");
         }
-        byte[] bytes=RadioUiCatalog.download(spec.url,InstalledPlugins.LIMIT,25000);
-        if(!spec.sha.equals(TvbusBundle.sha(bytes)))throw new IOException("JAR 插件校验失败");
         File temp=File.createTempFile("install-",".tmp",dir);
         try {
-            try(FileOutputStream out=new FileOutputStream(temp)){out.write(bytes);out.getFD().sync();}
+            // Verify each mirror before marking it healthy, including HTTP 200 error pages.
+            RadioUiCatalog.downloadVerifiedRelease(OfficialJarRelease.pinnedRoutes(spec.url),temp,-1,spec.sha);
             if(!temp.setReadOnly()||!temp.renameTo(jar))throw new IOException("无法保存插件");
             return jar;
         } finally {temp.delete();}

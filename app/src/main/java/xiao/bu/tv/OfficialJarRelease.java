@@ -20,10 +20,10 @@ import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +51,7 @@ final class OfficialJarRelease {
     private static final String SOURCE_PREFIX = "https://raw.githubusercontent.com/buhanzhe/ntv-plugin/";
     private static final String CONTENTS_PREFIX = "https://api.github.com/repos/buhanzhe/ntv-plugin/contents/";
     private static final String CATALOG_PATH = "/repos/buhanzhe/ntv-plugin/contents/plugins.json";
+    private static final String TAG_PATH = "/repos/buhanzhe/ntv-plugin/releases/tags/";
     private static final String PYTHON_ARCHIVE_PATH = "/plugins/python/dist/python-arm(32|64)\\.jar";
     private static final Pattern PYTHON_API = Pattern.compile("/repos/buhanzhe/ntv-plugin/contents" + PYTHON_ARCHIVE_PATH);
     private static final Pattern PYTHON_RAW = Pattern.compile("/buhanzhe/ntv-plugin/v[0-9]+\\.[0-9]+\\.[0-9]+" + PYTHON_ARCHIVE_PATH);
@@ -58,8 +59,9 @@ final class OfficialJarRelease {
             + "[A-Za-z0-9][A-Za-z0-9._-]{0,79}/(bl|tvbox|file-browser)\\.jar");
     private static final long REFRESH_MS = TimeUnit.MINUTES.toMillis(1);
     private static final String CACHE_PREFERENCES = "channel-jar-release-cache";
-    private static final Set<String> PENDING_REFRESHES = new HashSet<>();
-    private static final ConcurrentHashMap<String, Object> WRITE_LOCKS = new ConcurrentHashMap<>();
+    // Never make a foreground download wait for another version's background network check.
+    private static final Set<String> IN_FLIGHT = new HashSet<>();
+    private static final Object CACHE_WRITE = new Object();
     private static final ThreadPoolExecutor REFRESHER = new ThreadPoolExecutor(0, 1,
             10, TimeUnit.SECONDS, new ArrayBlockingQueue<>(3), work -> {
                 Thread thread = new Thread(work, "channel-jar-refresh");
@@ -72,6 +74,25 @@ final class OfficialJarRelease {
 
     static boolean matches(String url) {
         return ASSET.matcher(url).matches();
+    }
+
+    // Old TXT/M3U subscriptions pin the exact bytes, but the corresponding Release
+    // may have been deleted. The same tag can still carry the JAR in the repository.
+    static String[] pinnedRoutes(String url) {
+        String[] releases = GithubProxy.jarRoutes(url);
+        Matcher asset = ASSET.matcher(url);
+        if (!asset.matches()) return releases;
+        String id = asset.group(1);
+        String tag = url.substring(DOWNLOAD_PREFIX.length(), url.lastIndexOf('/'));
+        String path = "plugins/" + id + "/dist/" + id + ".jar";
+        String[] snapshots = GithubProxy.jarRoutes(SOURCE_PREFIX + tag + "/" + path);
+        Set<String> routes = new LinkedHashSet<>();
+        for (int i = 0; i < Math.max(releases.length, snapshots.length); i++) {
+            if (i < releases.length) routes.add(releases[i]);
+            if (i < snapshots.length) routes.add(snapshots[i]);
+        }
+        routes.add(CONTENTS_PREFIX + path + "?ref=" + tag);
+        return routes.toArray(new String[routes.size()]);
     }
 
     static JSONObject readCatalog(Context context) throws GeneralSecurityException, IOException {
@@ -141,28 +162,33 @@ final class OfficialJarRelease {
             return cached;
         }
 
-        synchronized (writeLock(id)) {
+        synchronized (IN_FLIGHT) {
+            while (!IN_FLIGHT.add(url)) IN_FLIGHT.wait();
+        }
+        try {
             previous = RemoteFileMetadata.fromJson(prefs.getString(url, ""));
             cached = verifiedCacheFile(directory, id, url, previous, true);
-            if (cached != null) {
-                refreshInBackground(context.getApplicationContext(), url, directory, id, prefs, checkedKey);
-                return cached;
-            }
+            if (cached != null) return cached;
             return downloadUncached(context, url, directory, id, prefs, checkedKey);
+        } finally {
+            finishTransfer(url);
         }
     }
 
-    private static Object writeLock(String id) {
-        Object created = new Object();
-        Object existing = WRITE_LOCKS.putIfAbsent(id, created);
-        return existing == null ? created : existing;
+    private static void finishTransfer(String url) {
+        synchronized (IN_FLIGHT) {
+            IN_FLIGHT.remove(url);
+            IN_FLIGHT.notifyAll();
+        }
     }
 
     private static File verifiedCacheFile(File directory, String id, String url,
             RemoteFileMetadata metadata, boolean recover) {
         if (metadata == null || !metadata.appliesTo(url) || metadata.localMd5.isEmpty()) return null;
         File jar = cachedJar(directory, id, metadata);
-        if (recover) RemoteFileMetadata.recover(jar);
+        if (recover) {
+            synchronized (CACHE_WRITE) { RemoteFileMetadata.recover(jar); }
+        }
         return metadata.matchesLocal(jar) ? jar : null;
     }
 
@@ -175,39 +201,41 @@ final class OfficialJarRelease {
     private static void refreshInBackground(Context context, String url, File directory, String id,
             SharedPreferences prefs, String checkedKey) {
         if (checkedRecently(prefs, checkedKey)) return;
-        synchronized (PENDING_REFRESHES) {
-            if (!PENDING_REFRESHES.add(url)) return;
+        synchronized (IN_FLIGHT) {
+            if (!IN_FLIGHT.add(url)) return;
         }
         try {
             REFRESHER.execute(() -> {
                 try {
-                    synchronized (writeLock(id)) {
-                        if (checkedRecently(prefs, checkedKey)) return;
-                        try {
-                            RemoteFileMetadata previous = RemoteFileMetadata.fromJson(prefs.getString(url, ""));
-                            File cached = verifiedCacheFile(directory, id, url, previous, false);
-                            if (cached == null) return;
-                            // The first v1.1.0 mirror shipped file-browser v10. On devices
-                            // without direct CDN access let the verified mirror update it,
-                            // while the already running plugin keeps its original JAR.
-                            if (url.equals(DOWNLOAD_PREFIX + "v1.1.0/file-browser.jar")
-                                    && "9bca173f5a45ee60ca3df367514568a8".equals(previous.localMd5)) {
-                                downloadUncached(context, url, directory, id, prefs, checkedKey);
-                            } else {
-                                refresh(context, url, directory, id, prefs, cached, previous, checkedKey);
-                            }
-                        } catch (Exception | LinkageError error) {
-                            AppLog.w("JarChannel", "Unable to refresh release plugin " + id, error);
-                            prefs.edit().putLong(checkedKey, System.currentTimeMillis()).apply();
-                        }
+                    if (checkedRecently(prefs, checkedKey)) return;
+                    RemoteFileMetadata previous = RemoteFileMetadata.fromJson(prefs.getString(url, ""));
+                    File cached = verifiedCacheFile(directory, id, url, previous, false);
+                    if (cached == null) return;
+                    if (isSupersededRelease(url, previous.localMd5)) {
+                        downloadUncached(context, url, directory, id, prefs, checkedKey);
+                    } else {
+                        refresh(context, url, directory, id, prefs, cached, previous, checkedKey);
                     }
+                } catch (Exception | LinkageError error) {
+                    AppLog.w("JarChannel", "Unable to refresh release plugin " + id, error);
+                    prefs.edit().putLong(checkedKey, System.currentTimeMillis()).apply();
                 } finally {
-                    synchronized (PENDING_REFRESHES) { PENDING_REFRESHES.remove(url); }
+                    finishTransfer(url);
                 }
             });
         } catch (RejectedExecutionException busy) {
-            synchronized (PENDING_REFRESHES) { PENDING_REFRESHES.remove(url); }
+            finishTransfer(url);
         }
+    }
+
+    // Both assets were replaced under the same tag. Bypass stale HTTP validators only
+    // for these old local copies. The new mirror bytes must still match the bundled SHA-256.
+    private static boolean isSupersededRelease(String url, String md5) {
+        String prefix = DOWNLOAD_PREFIX + "v1.1.0/";
+        return (url.equals(prefix + "file-browser.jar")
+                    && ("9bca173f5a45ee60ca3df367514568a8".equals(md5)
+                        || "61136807d3475c498dcf490beb339d33".equals(md5)))
+                || (url.equals(prefix + "bl.jar") && "135a81e7cba0aff82a3540c7d14f06f9".equals(md5));
     }
 
     private static File downloadUncached(Context context, String url, File directory, String id,
@@ -229,7 +257,8 @@ final class OfficialJarRelease {
                 String path = "plugins/" + id + "/dist/" + id + ".jar";
                 String contents = CONTENTS_PREFIX + path + "?ref=" + expected.sourceRef;
                 String source = SOURCE_PREFIX + expected.sourceRef + "/" + path;
-                RadioUiCatalog.downloadVerifiedRelease(url, contents, source, temporary, expected.bytes, expected.sha256);
+                RadioUiCatalog.downloadVerifiedRelease(new String[]{contents, source}, temporary,
+                        expected.bytes, expected.sha256);
                 RemoteFileMetadata remote = new RemoteFileMetadata(url, expected.bytes, "", "", "", 0L);
                 return cacheJar(temporary, remote, directory, id, prefs, checkedKey);
             } catch (Exception backupError) {
@@ -262,8 +291,8 @@ final class OfficialJarRelease {
             return new ReleaseArtifact(733329, "dd3453b5a80aa7545cf8a99815e5d371c7b621036eaa738cd1d4cdfb5b603485",
                     "022602e77a6d3750ea6e12b53e3eeef9a174c4c2");
         if (url.equals(v110 + "file-browser.jar"))
-            return new ReleaseArtifact(405209, "334aa9f9f9389292ff20f30d16a7b32039eae03b3f2992e5cbc85e65cbd897a3",
-                    "6154801b41d570c5819d1fc1da583151344c25a1");
+            return new ReleaseArtifact(411168, "a36db9e02eea52ab86d1e9d8e860862a39bffc78e06c178cd19e89590b2207ea",
+                    "02da30cd1e8c28b3b038d2aeb7665ff26b482ad9");
         String newest = DOWNLOAD_PREFIX + "v1.0.9/";
         String newestRef = "5ca8c027498c528ec544bc3b106980d11098e3fd";
         if (url.equals(newest + "tvbox.jar"))
@@ -295,13 +324,79 @@ final class OfficialJarRelease {
         return new File(directory, id + "-" + metadata.localMd5 + ".jar");
     }
 
+    // For a release newer than the bundled list, only GitHub itself may supply the digest.
+    // A checksum returned by the same mirror as executable code cannot authenticate it.
+    private static ReleaseArtifact lookupArtifact(Context context, String url) throws GeneralSecurityException, IOException {
+        String tag = url.substring(DOWNLOAD_PREFIX.length(), url.lastIndexOf('/'));
+        String endpoint = "https://api.github.com" + TAG_PATH + tag;
+        return readOfficial(context, new String[]{endpoint}, 3500, 3500, input -> {
+            try {
+                JSONObject release = new JSONObject(new String(RadioUiCatalog.read(input, 524288), "UTF-8"));
+                org.json.JSONArray assets = release.getJSONArray("assets");
+                for (int i = 0; i < assets.length(); i++) {
+                    JSONObject asset = assets.getJSONObject(i);
+                    if (!url.equals(asset.optString("browser_download_url"))) continue;
+                    String digest = asset.optString("digest");
+                    long size = asset.optLong("size");
+                    if (size > 0 && size <= InstalledPlugins.LIMIT && digest.matches("sha256:[0-9a-f]{64}"))
+                        return new ReleaseArtifact((int) size, digest.substring(7), null);
+                }
+                return null;
+            } catch (JSONException error) {
+                throw new IOException("官方插件版本信息无效", error);
+            }
+        });
+    }
+
     private static File refresh(Context context, String url, File directory, String id, SharedPreferences prefs,
             File cached, RemoteFileMetadata previous, String checkedKey) throws Exception {
-        int timeout = cached == null ? 25000 : 8000;
+        if (GithubProxy.isEnabled()) {
+            ReleaseArtifact expected = releaseArtifact(url);
+            if (expected == null) {
+                try {
+                    expected = lookupArtifact(context, url);
+                } catch (IOException | GeneralSecurityException unavailable) {
+                    AppLog.w("JarChannel", "No trusted mirror digest for " + id + ", using official HTTPS");
+                }
+            }
+            if (expected != null) {
+                long deadline = SystemClock.elapsedRealtime() + (cached == null ? 18000 : 5000);
+                OkHttpClient mirror = NetworkClient.releaseTransport().connectTimeout(4, TimeUnit.SECONDS)
+                        .readTimeout(8, TimeUnit.SECONDS).build();
+                for (String route : GithubProxy.jarRoutes(url)) {
+                    long remaining = deadline - SystemClock.elapsedRealtime();
+                    if (url.equals(route) || remaining <= 0 || !GithubProxy.isEnabled()) break;
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("下载已取消");
+                    String host = new java.net.URL(route).getHost();
+                    try {
+                        File jar = requestJar(mirror, route, (int) Math.min(remaining, 12000), expected,
+                                url, directory, id, prefs, cached, previous, checkedKey);
+                        if (jar == null) break; // Only the origin can resolve a same-tag replacement.
+                        GithubProxy.succeeded(route);
+                        AppLog.i("JarChannel", "Release mirror accepted " + host + " plugin=" + id);
+                        return jar;
+                    } catch (IOException error) {
+                        if (Thread.currentThread().isInterrupted()) throw error;
+                        GithubProxy.failed(route);
+                        AppLog.w("JarChannel", "Release mirror failed " + host + " plugin=" + id
+                                + " error=" + error.getClass().getSimpleName());
+                    }
+                }
+            }
+        }
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("下载已取消");
+        AppLog.i("JarChannel", "Official HTTPS release plugin=" + id);
+        return requestJar(client(context), url, cached == null ? 25000 : 8000, null,
+                url, directory, id, prefs, cached, previous, checkedKey);
+    }
+
+    private static File requestJar(OkHttpClient client, String route, int timeout, ReleaseArtifact expected,
+            String url, File directory, String id, SharedPreferences prefs, File cached,
+            RemoteFileMetadata previous, String checkedKey) throws Exception {
         Headers.Builder headers = new Headers.Builder().set("Accept-Encoding", "identity");
         if (cached != null) previous.applyConditionalHeaders(headers, url);
-        Request request = new Request.Builder().url(url).headers(headers.build()).build();
-        OkHttpClient transport = client(context).newBuilder().callTimeout(timeout, TimeUnit.MILLISECONDS).build();
+        Request request = new Request.Builder().url(route).headers(headers.build()).build();
+        OkHttpClient transport = client.newBuilder().callTimeout(timeout, TimeUnit.MILLISECONDS).build();
         // OkUrlFactory installs its own interceptors. Keep this client's redirect checks active.
         try (Response response = transport.newCall(request).execute()) {
             int status = response.code();
@@ -318,23 +413,33 @@ final class OfficialJarRelease {
             }
             ResponseBody body = response.body();
             if (body == null) throw new IOException("官方插件响应没有文件内容");
-            return saveJar(body.byteStream(), remote, directory, id, prefs, checkedKey);
+            if (expected != null && remote.contentLength >= 0 && remote.contentLength != expected.bytes)
+                throw new IOException("插件文件大小与发布清单不一致");
+            return saveJar(body.byteStream(), remote, directory, id, prefs, checkedKey, expected, previous);
         }
     }
 
     private static File saveJar(InputStream in, RemoteFileMetadata remote, File directory, String id,
-            SharedPreferences prefs, String checkedKey) throws Exception {
+            SharedPreferences prefs, String checkedKey, ReleaseArtifact expected, RemoteFileMetadata previous) throws Exception {
         File temporary = File.createTempFile("release-", ".tmp", directory);
         try {
-            try (FileOutputStream out = new FileOutputStream(temporary)) {
-                byte[] buffer = new byte[16384];
-                int count, size = 0;
-                while ((count = in.read(buffer)) != -1) {
-                    size += count;
-                    if (size > InstalledPlugins.LIMIT) throw new IOException("插件文件过大");
-                    out.write(buffer, 0, count);
+            if (expected != null) {
+                RadioUiCatalog.saveVerified(in, temporary, expected.bytes, expected.sha256);
+                // A release asset may have been replaced under the same tag. Never
+                // overwrite a newer cached download with the old bundled snapshot.
+                if (previous != null && expected.sourceRef != null && !previous.matchesLocal(temporary))
+                    return null;
+            } else {
+                try (FileOutputStream out = new FileOutputStream(temporary)) {
+                    byte[] buffer = new byte[16384];
+                    int count, size = 0;
+                    while ((count = in.read(buffer)) != -1) {
+                        size += count;
+                        if (size > InstalledPlugins.LIMIT) throw new IOException("插件文件过大");
+                        out.write(buffer, 0, count);
+                    }
+                    out.getFD().sync();
                 }
-                out.getFD().sync();
             }
             return cacheJar(temporary, remote, directory, id, prefs, checkedKey);
         } finally {
@@ -347,9 +452,12 @@ final class OfficialJarRelease {
         RemoteFileMetadata verified = remote.verify(temporary, "插件");
         InstalledPlugins.metadata(temporary, id);
         File jar = cachedJar(directory, id, verified);
-        if (!verified.matchesLocal(jar)) {
-            if (!temporary.setReadOnly()) throw new IOException("插件必须只读");
-            RemoteFileMetadata.replaceAtomically(jar, temporary, "插件");
+        // Different release tags can refer to the same content-addressed file.
+        synchronized (CACHE_WRITE) {
+            if (!verified.matchesLocal(jar)) {
+                if (!temporary.setReadOnly()) throw new IOException("插件必须只读");
+                RemoteFileMetadata.replaceAtomically(jar, temporary, "插件");
+            }
         }
         prefs.edit().putString(remote.requestUrl, verified.toJson()).putLong(checkedKey, System.currentTimeMillis()).apply();
         return jar;
@@ -370,7 +478,8 @@ final class OfficialJarRelease {
                     if (!url.isHttps() || url.port() != 443 || !("github.com".equals(host)
                             || "release-assets.githubusercontent.com".equals(host)
                             || "objects.githubusercontent.com".equals(host)
-                            || ("api.github.com".equals(host) && (CATALOG_PATH.equals(path) || PYTHON_API.matcher(path).matches()))
+                            || ("api.github.com".equals(host) && (CATALOG_PATH.equals(path) || PYTHON_API.matcher(path).matches()
+                            || path.startsWith(TAG_PATH) && path.substring(TAG_PATH.length()).matches("[A-Za-z0-9][A-Za-z0-9._-]{0,79}")))
                             || ("raw.githubusercontent.com".equals(host) && PYTHON_RAW.matcher(path).matches()))) {
                         throw new IOException("官方插件下载跳转地址无效");
                     }

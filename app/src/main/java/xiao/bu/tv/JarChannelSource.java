@@ -27,7 +27,10 @@ final class JarChannelSource {
         installed=local && path.length()>5 ? path.substring(1,path.length()-4) : "";
         if (local && (!"local".equals(uri.getAuthority()) || !InstalledPlugins.isChannel(installed)))
             throw new IOException("未知的本地频道插件");
-        url=uri.buildUpon().clearQuery().build().toString();
+        String address=uri.buildUpon().clearQuery().build().toString();
+        // Keep the original release as cache identity, even for an already accelerated TXT URL.
+        String github=local ? null : GithubProxy.githubSource(address);
+        url=github!=null && github.startsWith("https://") ? github : address;
         config=new JSONObject();
         String digest=null, query=uri.getEncodedQuery();
         Set<String> seen=new HashSet<>();

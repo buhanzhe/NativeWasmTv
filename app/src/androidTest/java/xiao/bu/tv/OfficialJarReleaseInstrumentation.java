@@ -51,7 +51,10 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
 
     @Override public void onStart() {
         Bundle result = new Bundle();
+        boolean acceleration = GithubProxy.isEnabled();
         try {
+            // These fixtures exercise origin validators and an injected origin timeout.
+            GithubProxy.setEnabled(false);
             if (testV110Fallback) {
                 checkV110Fallback(getTargetContext());
                 result.putString("stream", "PASS verified v1.1.0 download fallback and cache reuse");
@@ -69,6 +72,10 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
 
             JarChannelSource pinned = new JarChannelSource("https://example.test/plugin.jar?sha256=" + PIN);
             check(PIN.equals(pinned.sha) && !pinned.officialRelease, "Explicit SHA-256 is still accepted");
+            JarChannelSource wrapped = new JarChannelSource(GithubProxy.DEFAULT_BASE_URL + PREFIX
+                    + "tvbox.jar?url=" + TVBOX_URL);
+            check(wrapped.officialRelease && (PREFIX + "tvbox.jar").equals(wrapped.url)
+                    && TVBOX_URL.equals(wrapped.config.getString("url")), "Mirror URL keeps plugin config local");
             rejects("https://example.test/plugin.jar");
             rejects(PREFIX + "bl.jar?sha256=bad");
             rejects(PREFIX + "bl.jar?sha256=" + PIN + "&sha256=" + PIN);
@@ -113,6 +120,8 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
         } catch (Throwable error) {
             result.putString("stream", android.util.Log.getStackTraceString(error));
             finish(Activity.RESULT_CANCELED, result);
+        } finally {
+            GithubProxy.setEnabled(acceleration);
         }
     }
 
@@ -122,7 +131,7 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
         final String[] hashes = {
                 "dd3453b5a80aa7545cf8a99815e5d371c7b621036eaa738cd1d4cdfb5b603485",
                 "751d7355f9f9afae3e221db981fc561b520535c086251ddd7a3aef08d1fc62a6",
-                "334aa9f9f9389292ff20f30d16a7b32039eae03b3f2992e5cbc85e65cbd897a3"
+                "a36db9e02eea52ab86d1e9d8e860862a39bffc78e06c178cd19e89590b2207ea"
         };
         File directory = File.createTempFile("official-v110-", ".test", context.getCacheDir());
         check(directory.delete() && directory.mkdir(), "Create a cold cache for the fallback test");
@@ -158,6 +167,10 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
                     check(hashes[i].equals(okio.ByteString.of(sha256.digest()).hex()), "Verified release bytes for " + names[i]);
                     check(downloaded.equals(OfficialJarRelease.download(context, url, directory))
                             && directAttempts.get() == i + 1, "Re-entry uses the verified cached " + names[i]);
+                    if (i == 0) {
+                        checkAcceleratedRelease(context, url, directory, shared, downloaded);
+                        check(directAttempts.get() == 1, "A successful mirror must not contact the origin");
+                    }
                     Bundle step = new Bundle();
                     step.putString("stream", "PASS forced timeout then verified download: " + names[i] + "\n");
                     sendStatus(0, step);
@@ -173,6 +186,40 @@ public final class OfficialJarReleaseInstrumentation extends Instrumentation {
             File[] files = directory.listFiles();
             if (files != null) for (File file : files) file.delete();
             directory.delete();
+        }
+    }
+
+    private static void checkAcceleratedRelease(Context context, String url, File directory, Field shared,
+            File downloaded) throws Exception {
+        byte[] bytes;
+        try (InputStream in = new FileInputStream(downloaded)) {
+            bytes = RadioUiCatalog.read(in, InstalledPlugins.LIMIT);
+        }
+        check(downloaded.delete(), "Remove the isolated test copy to force a mirror download");
+        OkHttpClient original = (OkHttpClient) shared.get(null);
+        String base = GithubProxy.baseUrl();
+        AtomicInteger requests = new AtomicInteger();
+        try {
+            GithubProxy.setBaseUrl("https://mirror.test/");
+            GithubProxy.setEnabled(true);
+            String[] routes = OfficialJarRelease.pinnedRoutes(url);
+            check(routes[0].equals("https://mirror.test/" + url) && routes[1].equals(
+                    "https://mirror.test/https://raw.githubusercontent.com/buhanzhe/ntv-plugin/v1.1.0/plugins/bl/dist/bl.jar"),
+                    "A removed pinned Release can fall back to the same tag through the configured mirror");
+            shared.set(null, original.newBuilder().addInterceptor(chain -> {
+                check(("https://mirror.test/" + url).equals(chain.request().url().toString()),
+                        "Configured mirror must be the first download route");
+                requests.incrementAndGet();
+                return new okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200).message("OK").body(okhttp3.ResponseBody.create(null, bytes)).build();
+            }).build());
+            File cached = OfficialJarRelease.download(context, url, directory);
+            check(cached.equals(downloaded) && cached.equals(OfficialJarRelease.download(context, url, directory))
+                    && requests.get() == 1, "One mirror transfer and no second request on re-entry");
+        } finally {
+            shared.set(null, original);
+            GithubProxy.setEnabled(false);
+            GithubProxy.setBaseUrl(base);
         }
     }
 

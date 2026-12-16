@@ -20,18 +20,13 @@ import java.nio.file.Files;
 import java.util.*;
 import okio.ByteString;
 
+final class InstalledPlugins { static final int LIMIT = 32 * 1024 * 1024; }
+
 final class GithubProxy {
     static final String SHORT = "https://short.test/plugin.jar";
     static final String WRONG = "https://wrong.test/plugin.jar";
     static final List<String> accepted = new ArrayList<>(), rejected = new ArrayList<>();
-    static boolean enabled = true;
-
-    static boolean isEnabled() { return enabled; }
     static String[] candidates(String url) { return new String[]{SHORT, WRONG, SHORT, url}; }
-    static String[] candidates(String url, boolean includeRecentFailures) {
-        if (!includeRecentFailures) throw new AssertionError("Release download omitted recently failed routes");
-        return candidates(url);
-    }
     static void succeeded(String url) { accepted.add(url); }
     static void failed(String url) { rejected.add(url); }
 }
@@ -98,7 +93,8 @@ public final class ReleaseTransferCheck {
         NetworkClient.responses.put(GithubProxy.SHORT, new byte[]{1, 2, 3});
         NetworkClient.responses.put(GithubProxy.WRONG, new byte[]{1, 2, 3, 5});
         NetworkClient.responses.put(official, correct);
-        RadioUiCatalog.downloadVerifiedRelease(official, null, null, staging, correct.length, sha);
+        String[] routes = {GithubProxy.SHORT, GithubProxy.WRONG, official};
+        RadioUiCatalog.downloadVerifiedRelease(routes, staging, correct.length, sha);
         List<String> expected = Arrays.asList(GithubProxy.SHORT, GithubProxy.WRONG, official);
         if (!NetworkClient.tried.equals(expected) || !NetworkClient.closed.equals(expected)
                 || !GithubProxy.rejected.equals(expected.subList(0, 2))
@@ -110,7 +106,7 @@ public final class ReleaseTransferCheck {
         NetworkClient.resetAttempts();
         NetworkClient.responses.remove(official);
         try {
-            RadioUiCatalog.downloadVerifiedRelease(official, null, null, staging, correct.length, sha);
+            RadioUiCatalog.downloadVerifiedRelease(routes, staging, correct.length, sha);
             throw new AssertionError("All invalid routes must fail the download");
         } catch (IOException expectedFailure) {
             if (!NetworkClient.tried.equals(expected) || !NetworkClient.closed.equals(expected)
@@ -124,7 +120,7 @@ public final class ReleaseTransferCheck {
         byte[] large = new byte[1024 * 1024];
         Arrays.fill(large, (byte) 0xAB);
         NetworkClient.responses.put(GithubProxy.WRONG, large);
-        RadioUiCatalog.downloadVerifiedRelease(official, null, null, staging, large.length, ByteString.of(large).sha256().hex());
+        RadioUiCatalog.downloadVerifiedRelease(routes, staging, large.length, ByteString.of(large).sha256().hex());
         List<String> failover = Arrays.asList(GithubProxy.SHORT, GithubProxy.WRONG);
         if (!NetworkClient.tried.equals(failover) || !NetworkClient.closed.equals(failover)
                 || !NetworkClient.budgets.equals(Arrays.asList(15000, 15000))
@@ -140,8 +136,7 @@ public final class ReleaseTransferCheck {
         NetworkClient.resetAttempts();
         NetworkClient.slowRoute = null;
         NetworkClient.responses.put(source, correct);
-        GithubProxy.enabled = false;
-        RadioUiCatalog.downloadVerifiedRelease(official, contents, source, staging, correct.length, sha);
+        RadioUiCatalog.downloadVerifiedRelease(new String[]{contents, source}, staging, correct.length, sha);
         if (!NetworkClient.tried.equals(Arrays.asList(contents, source))
                 || !"application/vnd.github.raw+json".equals(NetworkClient.contentsAccept)
                 || !Arrays.equals(correct, Files.readAllBytes(staging.toPath()))) {
@@ -149,17 +144,16 @@ public final class ReleaseTransferCheck {
         }
 
         NetworkClient.resetAttempts();
-        GithubProxy.enabled = true;
-        NetworkClient.responses.put(contents, new byte[] {5, 4, 3, 2});
+        NetworkClient.responses.put(GithubProxy.SHORT, new byte[] {5, 4, 3, 2});
         NetworkClient.responses.put(GithubProxy.WRONG, correct);
-        RadioUiCatalog.downloadVerifiedRelease(official, contents, source, staging, correct.length, sha);
-        if (!NetworkClient.tried.equals(Arrays.asList(contents, GithubProxy.SHORT, GithubProxy.WRONG))
-                || !GithubProxy.rejected.equals(Arrays.asList(contents, GithubProxy.SHORT))
+        RadioUiCatalog.downloadVerifiedRelease(routes, staging, -1, sha);
+        if (!NetworkClient.tried.equals(Arrays.asList(GithubProxy.SHORT, GithubProxy.WRONG))
+                || !GithubProxy.rejected.equals(Collections.singletonList(GithubProxy.SHORT))
                 || !GithubProxy.accepted.equals(Collections.singletonList(GithubProxy.WRONG))
                 || !Arrays.equals(correct, Files.readAllBytes(staging.toPath()))) {
-            throw new AssertionError("A bad repository response must fall through without being cached");
+            throw new AssertionError("Pinned JARs must reject incorrect bytes even without a known size");
         }
-        System.out.println("PASS exact repository backup with acceleration off and fallback after a hash mismatch");
+        System.out.println("PASS exact repository backup and pinned JAR failover after a hash mismatch");
     }
 }
 """
@@ -184,7 +178,20 @@ public final class ReleaseRouteCheck {
                 || !release.containsAll(ordinary) || release.size() != ordinary.size() + 1) {
             throw new AssertionError("A failure on another resource must not exclude a release route");
         }
-        System.out.println("PASS verified release routes keep the configured mirror after an unrelated failure");
+        GithubProxy.succeeded(GithubProxy.BACKUP_BASE_URL + missing);
+        List<String> jars = Arrays.asList(GithubProxy.jarRoutes(asset));
+        if (!jars.get(0).equals(mirror + asset) || !jars.get(jars.size() - 1).equals(asset)
+                || new java.util.HashSet<>(jars).size() != jars.size()
+                || !jars.equals(Arrays.asList(GithubProxy.jarRoutes(mirror + asset)))) {
+            throw new AssertionError("JAR routes must use the selected mirror first and the original last, once each");
+        }
+        String other = "https://example.test/file-browser.jar";
+        if (!Arrays.equals(GithubProxy.jarRoutes(other), new String[]{other}))
+            throw new AssertionError("Non-GitHub URLs must not be sent to a mirror");
+        GithubProxy.setEnabled(false);
+        if (!Arrays.equals(GithubProxy.jarRoutes(mirror + asset), new String[]{asset}))
+            throw new AssertionError("Disabling acceleration must bypass mirrors");
+        System.out.println("PASS configured JAR mirror first, canonical URL last, disabled and non-GitHub bypass");
     }
 }
 """
