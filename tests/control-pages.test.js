@@ -95,7 +95,7 @@ test('system cache uses actual size, confirmation, single submission and retry a
   const get = b.requests[1], label = b.elements.get('systemCacheSize');
   assert.equal(get.url, '/api/system/cache'); assert.equal(get.method, 'GET');
   get.respond({bytes:3072,images:1024,epg:2048});
-  assert.equal(label.textContent, '当前占用 3.0 KB');
+  assert.equal(label.textContent, '3.0 KB');
   let decide;
   c.NtvDialogs.confirm = (message, callback) => { assert.match(message,/节目单 2.0 KB/); decide = callback; };
   c.confirmCacheClear(); decide(false); assert.equal(b.requests.length, 2);
@@ -103,7 +103,7 @@ test('system cache uses actual size, confirmation, single submission and retry a
   assert.equal(b.requests.length, 3); assert.equal(b.requests[2].method, 'POST');
   assert.equal(JSON.parse(b.requests[2].body).confirm, true);
   b.requests[2].respond({bytes:12,clearedBytes:3060});
-  assert.equal(label.textContent, '当前占用 12 B');
+  assert.equal(label.textContent, '12 B');
   c.updateSystemCache(false); b.requests[3].onerror(); c.confirmCacheClear();
   assert.equal(b.requests[4].method, 'GET');
   b.requests[4].respond({bytes:0}); c.confirmCacheClear(); assert.equal(b.requests.length, 5);

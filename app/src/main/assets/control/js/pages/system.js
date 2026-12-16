@@ -163,7 +163,7 @@ function updateSystemCache(clear) {
       return;
     }
     systemCacheInfo = data;
-    setSystemInfo("systemCacheSize", "当前占用 " + formatBytes(data.bytes));
+    setSystemInfo("systemCacheSize", formatBytes(data.bytes));
     if (clear) toast("已清理 " + formatBytes(data.clearedBytes) +
       (data.warning ? "，" + data.warning : ""), !!data.warning);
   }, 30000);
