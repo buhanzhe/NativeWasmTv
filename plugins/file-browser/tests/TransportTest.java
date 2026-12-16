@@ -8,6 +8,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Exercises real HTTP sockets, byte ranges and (optionally) an authenticated SMB2 server. */
 public final class TransportTest {
     static void check(boolean value, String message) { if (!value) throw new AssertionError(message); }
+    static void checkProbe(int port, boolean online) {
+        String endpoint = "127.0.0.1:" + port;
+        List<String> results = new ArrayList<>();
+        try (LanScanner scan = new LanScanner()) {
+            scan.probe(Collections.singletonList(endpoint),445,500,new LanScanner.Listener(){
+                public void found(String address){results.add("online " + address);}
+                public void unavailable(String address){results.add("offline " + address);}
+                public void progress(int a,int b){} public void finished(boolean limited){}
+            },false);
+        }
+        check(results.equals(Collections.singletonList((online ? "online " : "offline ") + endpoint)), "recent status " + results);
+    }
     static byte[] request(String url, String method, String range) throws Exception {
         URL u = new URL(url);
         try (Socket socket = new Socket(u.getHost(), u.getPort())) {
@@ -53,24 +65,49 @@ public final class TransportTest {
         try { request(url, "GET", null); throw new AssertionError("port still open"); } catch (ConnectException expected) {}
         check(closed.get() == 11, "all source handles closed: " + closed.get());
         check(BrowserEntry.video("电影.MKV") && !BrowserEntry.video("movie.mp4.txt"), "video filter");
+        String first = "smb://192.168.1.9/old/", custom = "smb://192.168.1.9:1445/Downloads/";
+        String changed = "smb://192.168.1.9:445/new/";
+        String history = SmbHistory.encode(custom, SmbHistory.encode(first, ""));
+        List<String> recent = SmbHistory.recent(changed, history + "\n" + "smb://user:secret@host/");
+        check(recent.equals(Arrays.asList(changed, custom)), "history deduplicates host/port and drops userinfo");
+        Set<String> hosts = new LinkedHashSet<>(Arrays.asList("192.168.1.2", "192.168.1.9"));
+        recent.add("smb://192.168.2.1/");
+        check(LanScanner.prioritize(hosts, recent, false).equals(Arrays.asList("192.168.1.9", "192.168.1.9:1445", "192.168.1.2", "192.168.1.2:1445")),
+                "recheck recent LAN endpoints first without probing remote networks");
+        check(LanScanner.prioritize(hosts, recent, true).equals(Arrays.asList("192.168.1.9", "192.168.1.9:1445")),
+                "periodic checks only touch recent local endpoints");
+        check(SmbConnection.offline(new IOException(new java.net.ConnectException()))
+                && !SmbConnection.offline(new IllegalArgumentException()), "distinguish unreachable and invalid address");
+        for (int i = 1; i < 20; i++) history = SmbHistory.encode("smb://10.0.0." + i + "/", history);
+        check(SmbHistory.recent("", history).size() == 8 && history.startsWith("smb://10.0.0.19/"), "bounded MRU");
+        check(custom.equals(SmbConnection.guestAlternate(SmbAddress.parse("smb://192.168.1.9/Downloads/")))
+                && SmbConnection.guestAlternate(SmbAddress.parse(changed)) == null
+                && SmbConnection.guestAlternate(SmbAddress.parse("smb://example.org/")) == null,
+                "forwarded guest service is LAN-only and never overrides explicit ports");
         List<String> subnet = LanScanner.subnet(new byte[]{(byte)192,(byte)168,2,12},24);
         check(subnet.size()==254 && subnet.get(0).equals("192.168.2.1") && subnet.get(253).equals("192.168.2.254"),"LAN subnet bounds");
-        try (java.net.ServerSocket listener = new java.net.ServerSocket(0,1,java.net.InetAddress.getByName("127.0.0.1"))) {
-            List<String> found = new ArrayList<>();
-            try (LanScanner scan = new LanScanner()) {
-                scan.probe(Arrays.asList("127.0.0.1"),listener.getLocalPort(),500,new LanScanner.Listener(){
-                    public void found(String address){found.add(address);} public void progress(int a,int b){} public void finished(boolean limited){}
-                },false);
-                check(found.equals(Arrays.asList("127.0.0.1")),"LAN discovery detects a reachable server");
-            }
+        InetAddress local = InetAddress.getByName("127.0.0.1");
+        int port;
+        try (ServerSocket service = new ServerSocket(0,1,local)) {
+            port = service.getLocalPort();
+            checkProbe(port, true);
         }
+        checkProbe(port, false);
+        try (ServerSocket service = new ServerSocket(port,1,local)) { checkProbe(port, true); }
+        System.out.println("PASS recent endpoint online / offline / recovery");
         for (String bad : new String[]{"http://server/share/", "smb://user:secret@server/share/", "smb://server/share/?password=x"}) {
             try { new SmbSession(bad, "", "", ""); throw new AssertionError("bad SMB URL accepted"); } catch (IllegalArgumentException expected) {}
         }
         if (args.length > 0) {
             boolean guest = args.length > 1;
-            try (SmbSession session = new SmbSession(args[0], "", guest ? "" : "viewer", guest ? "" : "test-password")) {
-                List<BrowserEntry> files = session.list(session.root);
+            if (!guest) {
+                try (SmbConnection ignored = SmbConnection.open(args[0], "", "", "")) {
+                    throw new AssertionError("protected service accepted guest");
+                } catch (IOException denied) { /* Some SMB servers close guest negotiation without a status. */ }
+            }
+            try (SmbConnection connection = SmbConnection.open(args[0], "", guest ? "" : "viewer", guest ? "" : "test-password")) {
+                SmbSession session = connection.session;
+                List<BrowserEntry> files = connection.entries;
                 BrowserEntry movie = null;
                 for (BrowserEntry file : files) if (file.name.equals("电影 sample.mp4")) movie = file;
                 check(movie != null, "SMB Unicode and space file listing");

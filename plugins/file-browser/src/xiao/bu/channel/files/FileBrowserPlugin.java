@@ -10,6 +10,8 @@ import android.net.Uri;
 import android.os.*;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.text.TextWatcher;
+import android.text.Editable;
 import android.view.*;
 import android.widget.*;
 import org.json.JSONObject;
@@ -264,113 +266,370 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         });
     }
     private void changed() { ((ArrayAdapter<?>)list.getAdapter()).notifyDataSetChanged(); }
+    private Runnable refreshRecent;
+    private void pauseDiscovery() {
+        if (scanner != null) { scanner.close(); scanner = null; }
+        if (refreshRecent != null) main.removeCallbacks(refreshRecent);
+    }
+
     private void discover() {
         thumbnails.cancel();
         closeDiscovery();
+        SmbLogins logins = new SmbLogins(context, context.getSharedPreferences("file-browser", 0));
+        List<String> recent = logins.recent();
+        ArrayList<String> addresses = new ArrayList<>(recent);
+        Set<String> remembered = new HashSet<>();
+        for (String saved : recent) remembered.add(SmbHistory.endpoint(saved));
+        Set<String> online = new HashSet<>();
+        Set<String> offline = new HashSet<>();
+        Set<String> manualOnly = new HashSet<>();
         discovery = column(); final LinearLayout page = discovery;
         page.setPadding(dp(12),0,0,0);page.addView(label("网络共享",25));
         TextView progress = label("正在扫描当前局域网…", 11);progress.setTag("scan-status"); page.addView(progress);
         LinearLayout actions = new LinearLayout(context);
-        Button manual = button(actions, "手动连接", () -> { closeDiscovery(); connectForm(null, false); });
-        button(actions, "重新扫描", () -> discover());
-        button(actions, "返回", () -> closeDiscovery()); page.addView(actions);
-        ArrayList<String> hosts = new ArrayList<>();
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, hosts) {
+        Button manual = button(actions, "手动连接", () -> { closeDiscovery(); connectForm(); });
+        button(actions, "重新扫描", this::discover);
+        button(actions, "返回", this::closeDiscovery); page.addView(actions);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, addresses) {
             public View getView(int position, View convert, ViewGroup parent) {
                 FileUi.Card view=convert instanceof FileUi.Card?(FileUi.Card)convert:new FileUi.Card(context);
-                view.bind(getItem(position),"SMB 共享 · 免密优先",2);view.setLayoutParams(new AbsListView.LayoutParams(-1,-2));return view;
+                String endpoint = SmbHistory.endpoint(getItem(position));
+                String detail = offline.contains(endpoint) ? "离线 · 点按重试" :
+                        position >= recent.size() ? "SMB 共享" :
+                        online.contains(endpoint) ? "最近连接 · 在线" :
+                        manualOnly.contains(endpoint) ? "最近连接 · 点按检查" : "最近连接 · 检测中";
+                view.bind(endpoint, detail, 2);
+                view.setLayoutParams(new AbsListView.LayoutParams(-1,-2));
+                return view;
             }
         };
-        GridView devices = grid();devices.setTag("scan-devices"); devices.setAdapter(adapter);
+        GridView devices = grid(); devices.setColumnWidth(dp(164)); devices.setTag("scan-devices"); devices.setAdapter(adapter);
         devices.setOnItemClickListener((parent, view, position, id) -> {
-            String address = "smb://" + hosts.get(position) + "/";
-            closeDiscovery(); connectForm(address, true);
-        });
-        page.addView(devices, new LinearLayout.LayoutParams(-1, 0, 1));
-        page.addView(label("选择设备即可尝试免密访问  ·  也支持手动连接", 11));
-        FileUi.Surface surface=new FileUi.Surface(context);discoveryShell=surface;surface.addView(withSidebar(page,2,false));
-        browserShell.setVisibility(View.INVISIBLE);
-        root.addView(surface,new FrameLayout.LayoutParams(-1,-1));manual.requestFocus();
-        scanner = new LanScanner(Build.VERSION.SDK_INT<=15?8:16); scanner.start(new LanScanner.Listener() {
-            public void found(String address) { main.post(() -> {
-                if (disposed || discovery != page || hosts.contains(address)) return;
-                hosts.add(address); Collections.sort(hosts); adapter.notifyDataSetChanged();
-            }); }
-            public void progress(int completed, int total) { if (completed % 12 == 0 || completed == total) main.post(() -> {
-                if (!disposed && discovery == page) progress.setText("正在扫描 " + completed + "/" + total + " · 已发现 " + hosts.size() + " 台");
-            }); }
-            public void finished(boolean limited) { main.post(() -> {
-                if (!disposed && discovery == page) progress.setText((hosts.isEmpty() ? "未发现设备，可重新扫描或手动连接" : "扫描完成 · 发现 " + hosts.size() + " 台")
-                        + (limited ? "（较大网络仅扫描本机附近 254 个地址）" : ""));
-            }); }
-        });
-    }
-    private void closeDiscovery() {
-        if (scanner != null) { scanner.close(); scanner = null; }
-        if (discovery != null) {
-            root.removeView(discoveryShell);discoveryShell=null; discovery = null;
-            browserShell.setVisibility(View.VISIBLE);focusLibrary();
-        }
-    }
-    private void connectForm(String initialAddress, boolean automatic) {
-        if (form != null) return;
-        form = column(); form.setPadding(dp(20), dp(16), dp(20), dp(16));form.setBackgroundDrawable(FileUi.plate(0xee35547b,0xee152944,dp(16),0x669dc8ef));
-        form.addView(label("共享资料库",10));form.addView(label("连接服务器",24));
-        SharedPreferences prefs = context.getSharedPreferences("file-browser", 0);
-        EditText address = field("smb://192.168.1.10/视频/", initialAddress == null ? prefs.getString("address", "") : initialAddress, false);
-        EditText user = field("用户名（免密共享可留空）", automatic ? "" : prefs.getString("user", ""), false);
-        EditText password = field("密码（仅本次会话）", "", true);
-        EditText domain = field("域（可留空）", automatic ? "" : prefs.getString("domain", ""), false);
-        TextView connectionStatus = label(automatic ? "正在尝试免密访问…" : "免密共享只需填写地址，账号和密码留空", 11); form.addView(connectionStatus);
-        button(form, "连接", () -> {
-            final String url = address.getText().toString().trim(), username = user.getText().toString().trim(),
-                    secret = password.getText().toString(), realm = domain.getText().toString().trim();
-            // BaseContext can resolve local/NetBIOS addresses during initialization.
-            final int token = ++generation;
-            if (pending != null) pending.cancel(true); worker.purge();
-            status.setText("正在连接 SMB…");
-            connectionStatus.setText("正在连接 SMB…");
-            pending = worker.submit(() -> {
-                SmbSession candidate = null;
-                try {
-                    candidate = new SmbSession(url, realm, username, secret);
-                    final SmbSession next = candidate;
-                    final List<BrowserEntry> result = next.list(next.root); Collections.sort(result);
-                    main.post(() -> {
-                        if (disposed || token != generation || form == null) { cleanup(next); return; }
-                        thumbnails.cancel();
-                        SmbSession previous = smb; smb = next;
-                        if (previous != null) cleanup(previous);
-                        prefs.edit().putString("address", url).putString("user", username).putString("domain", realm).apply();
-                        password.setText(""); closeForm(); stack.clear();
-                        current = new BrowserEntry("SMB", next.root, true, 2); path.setText(next.root);
-                        entries.clear(); entries.addAll(result); changed(); list.setSelection(0); focusLibrary();
-                        status.setText(result.isEmpty() ? "此目录没有可打开的媒体或子文件夹" : result.size() + " 项 · 确定打开，返回上一级");
-                    });
-                } catch (Exception | LinkageError error) {
-                    if (candidate != null) candidate.close();
-                    main.post(() -> { if (!disposed && token == generation) {
-                        status.setText("SMB 连接失败，请检查地址、账号和共享权限");
-                        connectionStatus.setText("免密访问不可用或连接失败；请填写共享路径或账号密码后重试");
-                        Toast.makeText(context, "SMB 连接失败，请检查地址、账号和共享权限", Toast.LENGTH_LONG).show();
-                    }});
+            pauseDiscovery();
+            String address = addresses.get(position);
+            String endpoint = SmbHistory.endpoint(address);
+            connectSmb(address, "", "", "", true, false, page, progress, failure -> {
+                if (SmbConnection.offline(failure)) {
+                    online.remove(endpoint); offline.add(endpoint);
+                    adapter.notifyDataSetChanged();
                 }
+                if (refreshRecent != null && !recent.isEmpty() && foreground) main.postDelayed(refreshRecent, 15000);
             });
         });
-        button(form, "取消", () -> closeForm());
-        ScrollView scroll = new ScrollView(context);scroll.setFillViewport(false);scroll.setPadding(dp(28),dp(14),dp(28),dp(14));scroll.setBackgroundColor(0xcc0c1c34); scroll.setTag("connection"); scroll.addView(form);
-        browserShell.setVisibility(View.INVISIBLE);
-        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1)); address.requestFocus();
-        if (automatic) { Button connect = null; for (int i = 0; i < form.getChildCount(); i++) {
-            View child = form.getChildAt(i); if (child instanceof Button && "连接".contentEquals(((Button)child).getText())) connect = (Button)child;
-        } if (connect != null) connect.performClick(); }
+        final GridView cards = devices;
+        TextView tip = label(recent.isEmpty() ? "选择设备直接连接  ·  手动连接可指定路径或账号" :
+                "选择设备直接连接  ·  长按可移除最近连接", 11);
+        devices.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (position >= recent.size()) return false;
+            pauseDiscovery();
+            generation++;
+            if (pending != null) pending.cancel(true);
+            String address = recent.get(position);
+            progress.setText("移除 " + SmbHistory.endpoint(address) + " 的最近连接和已保存账号？");
+            LinearLayout confirm = new LinearLayout(context);
+            Button cancel = button(confirm, "取消", this::discover);
+            button(confirm, "移除记录", () -> {
+                logins.forgetLocation(address);
+                discover();
+            });
+            actions.setVisibility(View.GONE);
+            cards.setVisibility(View.GONE);
+            tip.setVisibility(View.GONE);
+            page.addView(confirm);
+            cancel.requestFocus();
+            return true;
+        });
+        page.addView(devices, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(tip);
+        FileUi.Surface surface=new FileUi.Surface(context);discoveryShell=surface;surface.addView(withSidebar(page,2,false));
+        browserShell.setVisibility(View.GONE);root.addView(surface,new FrameLayout.LayoutParams(-1,-1));
+        if (recent.isEmpty()) manual.requestFocus();
+        else { devices.requestFocus(); devices.setSelection(0); }
+        refreshRecent = new Runnable() {
+            boolean fullScanComplete;
+            public void run() {
+                if (disposed || discovery != page || !foreground || cards.getVisibility() != View.VISIBLE) return;
+                final boolean recentOnly = fullScanComplete;
+                if (recentOnly && recent.isEmpty()) return;
+                final LanScanner scan = new LanScanner(recentOnly ? 3 : Build.VERSION.SDK_INT<=15 ? 8 : 16);
+                scanner = scan;
+                Runnable schedule = this;
+                scan.start(recent, recentOnly, new LanScanner.Listener() {
+                    private boolean active() { return !disposed && discovery == page && scanner == scan; }
+                    public void found(String endpoint) { main.post(() -> {
+                        if (!active()) return;
+                        offline.remove(endpoint);
+                        if (!online.add(endpoint)) return;
+                        // Never move cards while the remote is focused on the grid.
+                        String address = "smb://" + endpoint + "/";
+                        if (!remembered.contains(endpoint) && !addresses.contains(address)) addresses.add(address);
+                        adapter.notifyDataSetChanged();
+                    }); }
+                    public void skipped(String endpoint) { main.post(() -> {
+                        if (!active()) return;
+                        online.remove(endpoint);
+                        offline.remove(endpoint);
+                        manualOnly.add(endpoint);
+                        adapter.notifyDataSetChanged();
+                    }); }
+                    public void unavailable(String endpoint) {
+                        // Avoid posting hundreds of negative discovery results to the UI thread.
+                        if (remembered.contains(endpoint)) {
+                            main.post(() -> {
+                                if (!active()) return;
+                                online.remove(endpoint);
+                                if (offline.add(endpoint)) adapter.notifyDataSetChanged();
+                            });
+                        }
+                    }
+                    public void progress(int completed, int total) {
+                        if (!recentOnly && (completed % 12 == 0 || completed == total)) main.post(() -> {
+                            if (active()) progress.setText("正在扫描 " + completed + "/" + total + " · 已发现 " + online.size() + " 个服务");
+                        });
+                    }
+                    public void finished(boolean limited) { main.post(() -> {
+                        if (!active()) return;
+                        fullScanComplete = true;
+                        progress.setText((addresses.isEmpty() ? "未发现设备，可重新扫描或手动连接" : "扫描完成 · 发现 " + online.size() + " 个服务")
+                                + (limited ? "（仅扫描本机附近地址）" : ""));
+                        if (!recent.isEmpty()) main.postDelayed(schedule, 15000);
+                    }); }
+                });
+            }
+        };
+        refreshRecent.run();
     }
-    private EditText field(String hint, String value, boolean password) {
+
+    private void closeDiscovery() {
+        pauseDiscovery(); refreshRecent = null;
+        if (discovery != null) {
+            generation++;
+            if (pending != null) pending.cancel(true);
+            root.removeView(discoveryShell); discoveryShell=null; discovery=null;
+            browserShell.setVisibility(View.VISIBLE); focusLibrary();
+        }
+    }
+
+    // Only "手动连接" opens this editor. A server tap never creates a password field.
+    private void connectForm() {
+        thumbnails.cancel();
+        if (form != null) return;
+        // Measure against the available window (including split-screen and IME resize).
+        form = new LinearLayout(context) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
+                int width = Math.min(w * 9 / 10, Math.min(dp(520), Math.max(dp(360), w * 3 / 5)));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(h * 84 / 100, MeasureSpec.AT_MOST));
+            }
+        };
+        final boolean compact = root.getHeight() > 0 && root.getHeight() < dp(350);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(16),dp(compact ? 7 : 10),dp(16),dp(compact ? 8 : 12));
+        form.setBackgroundDrawable(FileUi.plate(0xff2c496c,0xff192e4b,dp(16),0x779dc8ef));
+        final LinearLayout page = form;
+        LinearLayout header = new LinearLayout(context);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(label("连接服务器",18),new LinearLayout.LayoutParams(0,-2,1));
+        form.addView(header);
+        ScrollView scroll = new ScrollView(context);
+        LinearLayout fields = column();
+        scroll.addView(fields);
+        form.addView(scroll, new LinearLayout.LayoutParams(-1,-2,1));
+        SharedPreferences prefs = context.getSharedPreferences("file-browser", Context.MODE_PRIVATE);
+        SmbLogins logins = new SmbLogins(context, prefs);
+        EditText address = field(fields, "smb://192.168.1.10/视频/", prefs.getString("address", ""), false);
+        address.setTag("smb-address");
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        address.setSelectAllOnFocus(true);
+        LinearLayout account = column();
+        account.setVisibility(View.GONE);
+        EditText user = field(account, "用户名", "", false);
+        user.setTag("smb-user");
+        EditText password = field(account, "密码", "", true);
+        password.setTag("smb-password");
+        password.setSaveEnabled(false);
+        LinearLayout options = new LinearLayout(context);
+        EditText domain = field(options, "域（可留空）", "", false);
+        domain.setTag("smb-domain");
+        LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0,dp(compact ? 34 : 38),1);
+        left.rightMargin=dp(8);
+        domain.setLayoutParams(left);
+        CheckBox remember = new CheckBox(context);
+        remember.setText("记住密码"); remember.setFocusable(true);
+        FileUi.button(remember, false); remember.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+        // Before API 17 CheckBox does not include the indicator in compound padding.
+        if (Build.VERSION.SDK_INT < 17) remember.setPadding(dp(32),0,dp(10),0);
+        options.addView(remember,new LinearLayout.LayoutParams(-2,dp(compact ? 34 : 38)));
+        account.addView(options);
+        String hint = "支持 IP、端口和共享路径";
+        TextView progress = label(hint, 11);
+        progress.setMaxLines(2);
+        progress.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        Runnable fillAccount = () -> {
+            SmbLogins.Login login = logins.find(smbUrl(address));
+            password.setText("");
+            user.setText(login == null ? "" : login.user);
+            domain.setText(login == null ? "" : login.domain);
+            remember.setChecked(login != null);
+            password.setHint(login == null ? "密码" : "已保存密码，留空即可使用");
+        };
+        Button toggle = new Button(context);
+        FileUi.button(toggle, false);
+        toggle.setText("账号设置");
+        LinearLayout.LayoutParams toggleSize = new LinearLayout.LayoutParams(-2,dp(32));
+        toggleSize.bottomMargin = dp(compact ? 4 : 6);
+        header.addView(toggle, toggleSize);
+        toggle.setOnClickListener(v -> {
+            boolean expand = account.getVisibility() != View.VISIBLE;
+            if (expand) fillAccount.run();
+            else password.setText("");
+            account.setVisibility(expand ? View.VISIBLE : View.GONE);
+            toggle.setText(expand ? "收起账号" : "账号设置");
+            (expand ? user : address).requestFocus();
+        });
+        fields.addView(account);
+        TextWatcher accountChanged = new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                SmbLogins.Login saved = logins.find(smbUrl(address));
+                boolean match = saved != null && saved.matches(user.getText().toString().trim(), domain.getText().toString().trim());
+                if (saved != null) remember.setChecked(match);
+                password.setHint(match ? "已保存密码，留空即可使用" : "密码");
+            }
+            public void afterTextChanged(Editable s) {}
+        };
+        user.addTextChangedListener(accountChanged);
+        domain.addTextChangedListener(accountChanged);
+        address.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (account.getVisibility() == View.VISIBLE) fillAccount.run();
+            }
+            public void afterTextChanged(Editable s) {}
+        });
+        remember.setOnClickListener(view -> {
+            generation++;
+            SmbLogins.Login login = logins.find(smbUrl(address));
+            if (!remember.isChecked() && login != null && login.matches(user.getText().toString().trim(), domain.getText().toString().trim())) {
+                logins.forget(login); password.setHint("密码");
+            }
+        });
+        TextWatcher invalidateAttempt = new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                generation++;
+                if (pending != null) pending.cancel(true);
+                progress.setText(hint);
+            }
+            public void afterTextChanged(Editable s) {}
+        };
+        for (EditText input : new EditText[]{address,user,password,domain}) input.addTextChangedListener(invalidateAttempt);
+        progress.setPadding(0,dp(2),0,dp(4));
+        form.addView(progress);
+        LinearLayout actions = new LinearLayout(context);
+        Button cancel = button(actions, "取消", this::closeForm);
+        Button connect = button(actions, "连接", () -> {
+            boolean explicit = account.getVisibility() == View.VISIBLE;
+            String secret = explicit ? password.getText().toString() : "";
+            String username = explicit ? user.getText().toString().trim() : "";
+            String realm = explicit ? domain.getText().toString().trim() : "";
+            if (username.isEmpty() && !secret.isEmpty()) { progress.setText("请填写用户名"); return; }
+            connectSmb(smbUrl(address), username, realm, secret, !explicit,
+                    explicit && remember.isChecked(), page, progress, null);
+        });
+        LinearLayout.LayoutParams cancelSize = new LinearLayout.LayoutParams(0,dp(36),1);
+        cancelSize.rightMargin = dp(8);
+        cancel.setLayoutParams(cancelSize);
+        connect.setLayoutParams(new LinearLayout.LayoutParams(0,dp(36),1));
+        FileUi.button(connect, true);
+        form.addView(actions);
+        FrameLayout overlay = new FrameLayout(context);
+        overlay.setTag("connection");
+        overlay.setClickable(true);
+        overlay.setBackgroundColor(0x88051428);
+        overlay.addView(form, new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        browserShell.setVisibility(View.GONE);
+        root.addView(overlay, new FrameLayout.LayoutParams(-1,-1));
+        address.requestFocus();
+    }
+
+    private static String smbUrl(EditText field) {
+        String value = field.getText().toString().trim();
+        return value.isEmpty() || value.contains("://") ? value : "smb://" + value;
+    }
+
+    private interface ConnectionFailure { void handle(Throwable failure); }
+    private void connectSmb(String url, String user, String domain, String secret, boolean automatic,
+            boolean remember, LinearLayout page, TextView progress, ConnectionFailure onFailure) {
+        if (disposed || (page != form && page != discovery)) return;
+        SharedPreferences prefs = context.getSharedPreferences("file-browser", Context.MODE_PRIVATE);
+        SmbLogins logins = new SmbLogins(context, prefs);
+        SmbLogins.Login login = logins.find(url);
+        boolean reuse = login != null && (automatic || remember && secret.isEmpty() && login.matches(user, domain));
+        String username = reuse ? login.user : user;
+        String realm = reuse ? login.domain : domain;
+        int token = ++generation;
+        if (pending != null) pending.cancel(true);
+        worker.purge();
+        progress.setText("正在连接 " + SmbHistory.endpoint(url) + "…");
+        pending = worker.submit(() -> {
+            try {
+                String password = reuse ? logins.password(login) : secret;
+                SmbConnection next = SmbConnection.open(url, realm, username, password);
+                SmbLogins.Login prepared = remember && !secret.isEmpty()
+                        ? prepareSmbLogin(logins, url, username, realm, secret) : null;
+                main.post(() -> {
+                    if (disposed || token != generation || (page != form && page != discovery)) {
+                        cleanup(next.session); return;
+                    }
+                    SmbSession previous = smb;
+                    smb = next.session;
+                    thumbnails.cancel();
+                    thumbnails.clear();
+                    if (previous != null) cleanup(previous);
+                    SharedPreferences.Editor edit = prefs.edit();
+                    logins.rememberLocation(edit, next.address);
+                    if (prepared != null) logins.save(edit, prepared);
+                    else if (remember && !secret.isEmpty()) Toast.makeText(context, "已连接，无法保存密码", Toast.LENGTH_LONG).show();
+                    edit.apply();
+                    if (page == discovery) closeDiscovery(); else closeForm();
+                    stack.clear();
+                    current = new BrowserEntry("SMB", smb.root, true, 2);
+                    path.setText(smb.root);
+                    entries.clear(); entries.addAll(next.entries); changed(); list.setSelection(0); focusLibrary();
+                    status.setText(next.entries.isEmpty() ? "此目录没有媒体或子文件夹" : next.entries.size() + " 项 · 确定打开，返回上一级");
+                });
+            } catch (Exception | LinkageError error) {
+                String message = SmbConnection.offline(error) ? "设备离线或端口无法访问，点按可重试" : SmbConnection.authDenied(error)
+                        ? (reuse ? "已保存的账号无法访问，请在手动连接中更新账号" : "共享需要授权，请在手动连接中设置账号")
+                        : (error instanceof IllegalArgumentException || error instanceof java.net.URISyntaxException
+                            ? "请输入有效的 SMB 地址" : "无法连接，请检查地址、端口和共享权限");
+                main.post(() -> {
+                    if (!disposed && token == generation && (page == form || page == discovery)) {
+                        progress.setText(message); status.setText("SMB 连接失败 · " + message);
+                        if (onFailure != null) onFailure.handle(error);
+                    }
+                });
+            }
+        });
+    }
+
+    private SmbLogins.Login prepareSmbLogin(SmbLogins logins, String url, String user, String domain, String password) {
+        try { return logins.prepare(url, user, domain, password); }
+        catch (Exception | LinkageError unavailable) { return null; }
+    }
+    private EditText field(LinearLayout parent, String hint, String value, boolean password) {
         EditText input = new EditText(context); input.setSingleLine(true); input.setTextColor(Color.WHITE);
         input.setTextColor(FileUi.INK);input.setTextSize(14);input.setHintTextColor(FileUi.MUTED); input.setHint(hint); input.setText(value);
-        input.setBackgroundDrawable(FileUi.plate(0x9912223b,0x99415e7e,dp(8),0x777ba2ca));input.setPadding(dp(12),dp(9),dp(12),dp(9));
+        input.setBackgroundDrawable(FileUi.plate(0x9912223b,0x99415e7e,dp(8),0x777ba2ca));input.setPadding(dp(12),0,dp(12),0); input.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
         input.setInputType(InputType.TYPE_CLASS_TEXT | (password ? InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
-        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,dp(40));params.bottomMargin=dp(9);form.addView(input,params); return input;
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        boolean compact = root.getHeight() > 0 && root.getHeight() < dp(350);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1,dp(compact ? 34 : 38));
+        params.bottomMargin=dp(compact ? 4 : 6);
+        parent.addView(input,params);
+        return input;
     }
     private void closeForm() {
         generation++;
@@ -664,7 +923,10 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         return false;
     }
     public void setActive(boolean active) {
+        boolean resumeDiscovery = active && !foreground && refreshRecent != null;
         foreground=active;
+        if (!active) pauseDiscovery();
+        else if (resumeDiscovery) refreshRecent.run();
         if (!active) thumbnails.cancel();
         else queueVisiblePreviews();
         if (controller != null) {
