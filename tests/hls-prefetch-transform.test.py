@@ -37,8 +37,8 @@ public class HlsPrefetchTransformCheck {
   try {
    String url="http://fixture.test/"+name+".ts";
    p.prefetchGenericSegments(Collections.singletonList(url),2);
-   check(p.fetchOnce(url).body[0]==expected,name+" prefetch leaked raw bytes");
-   check(p.fetchOnce(url).body[0]==expected,name+" normal fetch changed representation");
+   check(p.fetchOnce(url,null).body[0]==expected,name+" prefetch leaked raw bytes");
+   check(p.fetchOnce(url,null).body[0]==expected,name+" normal fetch changed representation");
    check(name.contains("aes")?p.decrypted==2:name.contains("cjs")?p.transformed==2:p.raw==2,"wrong transform count");
   }finally{p.genericPrefetchWorkers.shutdownNow();}
  }
@@ -48,7 +48,7 @@ public class HlsPrefetchTransformCheck {
   try {
    String url="http://fixture.test/cjs-invalid.ts";
    p.prefetchGenericSegments(Collections.singletonList(url),2);
-   try{p.fetchOnce(url);throw new AssertionError("Rejected encrypted segment reached decoder");}
+   try{p.fetchOnce(url,null);throw new AssertionError("Rejected encrypted segment reached decoder");}
    catch(IOException expected){check(expected.getMessage().contains("rejected transform"),"failure lost");}
    check(p.raw==0,"failure fell back to ciphertext");
   }finally{p.genericPrefetchWorkers.shutdownNow();}

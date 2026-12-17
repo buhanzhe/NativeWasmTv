@@ -38,7 +38,7 @@ class VariantHandoffCheck {
  String rewritePlaylist(String policy,String base,String text){rewrites++;return "rewritten:"+text;}
  void startManifestAhead(String url){}
  ProxyResponse takeManifestAhead(String url){return null;}
- ProxyResponse fetchNetwork(String url){networkGets++;return new ProxyResponse("application/vnd.apple.mpegurl",body);}
+ ProxyResponse fetchNetwork(String url,OutputStream player){networkGets++;return new ProxyResponse("application/vnd.apple.mpegurl",body);}
  METHODS
  static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
  public static void main(String[] args)throws Exception {
@@ -69,7 +69,8 @@ class VariantHandoffCheck {
 }'''
 java=java.replace('METHODS','\n'.join(method(s)for s in [
  '    private VariantCandidate inspectVariant(', '    private static String firstMediaSegment(',
- '    private static boolean isPlaylistBody(', '    private ProxyResponse fetch(']))
+ '    private static boolean isPlaylistBody(', '    private ProxyResponse fetch(',
+ '    private ProxyResponse fetch(String originUrl, OutputStream player)']))
 with tempfile.TemporaryDirectory(prefix='ntv-variant-')as folder:
     target=Path(folder)/'VariantHandoffCheck.java';target.write_text(java,encoding='utf8')
     jdk=Path(os.environ.get('JAVA_HOME','C:/Users/Administrator/.jdks/jbr-17.0.14'))/'bin'

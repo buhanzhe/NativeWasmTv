@@ -1,5 +1,6 @@
 package xiao.bu.tv;
 
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -507,6 +508,25 @@ final class HttpStreamResolver {
                 || (bytes[0]&255)==254 && (bytes[1]&255)==255);
         String value = new String(bytes, utf16 ? "UTF-16" : "UTF-8").trim();
         return value.startsWith("\ufeff") ? value.substring(1).trim() : value;
+    }
+
+    /** A gateway may label a continuous stream as mpegurl. Leave the prefix
+     * in the same response for the player, including on short network reads. */
+    static byte[] peekPrefix(BufferedInputStream input) throws IOException {
+        input.mark(PROBE_BYTES);
+        byte[] bytes = readPrefix(input);
+        input.reset();
+        return bytes;
+    }
+
+    static String mediaType(byte[] bytes, String contentType) {
+        if (startsWithTransportStream(bytes)) return "video/MP2T";
+        if (startsWithFlv(bytes)) return "video/x-flv";
+        String type = normalizeContentType(contentType);
+        if (!type.contains("mpegurl") && (type.startsWith("audio/") || type.startsWith("video/"))
+                && !looksLikeText(bytes)) return type;
+        if (startsWithMp4(bytes)) return "video/mp4";
+        return startsWithOtherMedia(bytes) ? "application/octet-stream" : null;
     }
 
     /** Stop as soon as the prefix identifies media or HTML; never wait for EOF
