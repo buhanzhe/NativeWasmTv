@@ -3,10 +3,25 @@ package xiao.bu.channel.files;
 import java.net.URI;
 import java.util.*;
 
-/** Most recent successful location per server and port. Never store userinfo or URL parameters. */
+/** Separate successful connections from discovery hints. Never store userinfo or URL parameters. */
 final class SmbHistory {
     static final int LIMIT = 8;
+    static final String DISCOVERED = "smb-discovered-v1";
+    private static final int DISCOVERED_LIMIT = 32;
     private SmbHistory() {}
+
+    // Only probe results belong here. Never mix them into successful logins or saved paths.
+    static String discovered(String endpoint, String previous) {
+        if (!endpoint.matches("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?::1445)?")) return previous;
+        StringBuilder result = new StringBuilder(endpoint);
+        int count = 1;
+        for (String item : previous.split("\n")) {
+            if (item.isEmpty() || item.equals(endpoint)) continue;
+            result.append('\n').append(item);
+            if (++count >= DISCOVERED_LIMIT) break;
+        }
+        return result.toString();
+    }
 
     static List<String> recent(String latest, String history) {
         Map<String, String> recent = new LinkedHashMap<>();

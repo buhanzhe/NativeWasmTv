@@ -27,7 +27,9 @@ with zipfile.ZipFile(jar) as archive:
     # These newer types are deliberately isolated in the SDK-guarded ModernStorage and SmbPasswordKey classes.
     for name in types:
         if name.startswith(('Ljava/', 'Ljavax/', 'Landroid/')):
-            assert name in legacy_types or name in {'Landroid/provider/DocumentsContract;', 'Landroid/media/MediaDataSource;',
+            assert name in legacy_types or name in {'Landroid/provider/DocumentsContract;',
+                     'Landroid/net/Network;', 'Landroid/net/NetworkCapabilities;',
+                     'Landroid/net/LinkAddress;', 'Landroid/net/LinkProperties;', 'Landroid/media/MediaDataSource;',
                 'Landroid/security/KeyPairGeneratorSpec;', 'Landroid/security/KeyPairGeneratorSpec$Builder;'}, name
     for forbidden in ['Ljava/lang/AutoCloseable;', 'Ljava/util/Objects;', 'Ljava/nio/charset/StandardCharsets;',
                       'Landroid/webkit/WebView;']:

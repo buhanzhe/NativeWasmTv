@@ -267,7 +267,12 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     }
     private void changed() { ((ArrayAdapter<?>)list.getAdapter()).notifyDataSetChanged(); }
     private Runnable refreshRecent;
+    private BroadcastReceiver wifiChanges;
     private void pauseDiscovery() {
+        if (wifiChanges != null) {
+            context.unregisterReceiver(wifiChanges);
+            wifiChanges = null;
+        }
         if (scanner != null) { scanner.close(); scanner = null; }
         if (refreshRecent != null) main.removeCallbacks(refreshRecent);
     }
@@ -275,7 +280,8 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
     private void discover() {
         thumbnails.cancel();
         closeDiscovery();
-        SmbLogins logins = new SmbLogins(context, context.getSharedPreferences("file-browser", 0));
+        SharedPreferences prefs = context.getSharedPreferences("file-browser", 0);
+        SmbLogins logins = new SmbLogins(context, prefs);
         List<String> recent = logins.recent();
         ArrayList<String> addresses = new ArrayList<>(recent);
         Set<String> remembered = new HashSet<>();
@@ -284,9 +290,17 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         Set<String> offline = new HashSet<>();
         Set<String> manualOnly = new HashSet<>();
         discovery = column(); final LinearLayout page = discovery;
-        page.setPadding(dp(12),0,0,0);page.addView(label("网络共享",25));
-        TextView progress = label("正在扫描当前局域网…", 11);progress.setTag("scan-status"); page.addView(progress);
+        // Match the card's 8 dp content inset, leaving room for its focus outline.
+        page.setPadding(dp(8), 0, 0, 0);
+        TextView title = label("网络共享", 25);
+        title.setPadding(dp(8), dp(3), 0, 0);
+        page.addView(title);
+        TextView progress = label("正在检查 Wi-Fi 连接…", 11);
+        progress.setTag("scan-status");
+        progress.setPadding(dp(8), dp(2), 0, dp(7));
+        page.addView(progress);
         LinearLayout actions = new LinearLayout(context);
+        actions.setPadding(dp(8), 0, 0, 0);
         Button manual = button(actions, "手动连接", () -> { closeDiscovery(); connectForm(); });
         button(actions, "重新扫描", this::discover);
         button(actions, "返回", this::closeDiscovery); page.addView(actions);
@@ -303,7 +317,14 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
                 return view;
             }
         };
-        GridView devices = grid(); devices.setColumnWidth(dp(164)); devices.setTag("scan-devices"); devices.setAdapter(adapter);
+        GridView devices = grid();
+        boolean compact = context.getResources().getDisplayMetrics().heightPixels < dp(345);
+        devices.setColumnWidth(dp(compact ? 128 : 160));
+        devices.setStretchMode(GridView.NO_STRETCH);
+        devices.setHorizontalSpacing(0);
+        devices.setVerticalSpacing(dp(2));
+        devices.setTag("scan-devices");
+        devices.setAdapter(adapter);
         devices.setOnItemClickListener((parent, view, position, id) -> {
             pauseDiscovery();
             String address = addresses.get(position);
@@ -319,6 +340,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         final GridView cards = devices;
         TextView tip = label(recent.isEmpty() ? "选择设备直接连接  ·  手动连接可指定路径或账号" :
                 "选择设备直接连接  ·  长按可移除最近连接", 11);
+        tip.setPadding(dp(8), dp(3), 0, dp(3));
         devices.setOnItemLongClickListener((parent, view, position, id) -> {
             if (position >= recent.size()) return false;
             pauseDiscovery();
@@ -327,6 +349,7 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
             String address = recent.get(position);
             progress.setText("移除 " + SmbHistory.endpoint(address) + " 的最近连接和已保存账号？");
             LinearLayout confirm = new LinearLayout(context);
+            confirm.setPadding(dp(8), 0, 0, 0);
             Button cancel = button(confirm, "取消", this::discover);
             button(confirm, "移除记录", () -> {
                 logins.forgetLocation(address);
@@ -347,17 +370,56 @@ public final class FileBrowserPlugin implements ChannelPlugin, ChannelPlugin.Nat
         else { devices.requestFocus(); devices.setSelection(0); }
         refreshRecent = new Runnable() {
             boolean fullScanComplete;
+            WifiLan wifi;
+
             public void run() {
                 if (disposed || discovery != page || !foreground || cards.getVisibility() != View.VISIBLE) return;
+                if (wifiChanges == null) {
+                    Runnable refresh = this;
+                    wifiChanges = new BroadcastReceiver() {
+                        @Override public void onReceive(Context owner, Intent intent) {
+                            if (wifiChanges != this || refreshRecent != refresh) return;
+                            WifiLan current = WifiLan.active(context);
+                            if (wifi == null ? current != null : !wifi.sameRoute(current)) refresh.run();
+                        }
+                    };
+                    context.registerReceiver(wifiChanges, new IntentFilter(android.net.ConnectivityManager.CONNECTIVITY_ACTION));
+                }
+                main.removeCallbacks(this);
+                if (scanner != null) { scanner.close(); scanner = null; }
+                WifiLan current = WifiLan.active(context);
+                if (wifi == null || !wifi.sameRoute(current)) {
+                    fullScanComplete = false;
+                    online.clear();
+                    offline.clear();
+                    manualOnly.clear();
+                    if (current == null) manualOnly.addAll(remembered);
+                    addresses.subList(recent.size(), addresses.size()).clear();
+                    adapter.notifyDataSetChanged();
+                }
+                wifi = current;
+                if (wifi == null) {
+                    progress.setText("连接 Wi-Fi 后自动扫描，也可手动连接");
+                    return;
+                }
                 final boolean recentOnly = fullScanComplete;
+                if (!recentOnly) progress.setText("正在扫描当前 Wi-Fi…");
                 if (recentOnly && recent.isEmpty()) return;
                 final LanScanner scan = new LanScanner(recentOnly ? 3 : Build.VERSION.SDK_INT<=15 ? 8 : 16);
                 scanner = scan;
                 Runnable schedule = this;
-                scan.start(recent, recentOnly, new LanScanner.Listener() {
+                scan.start(wifi, recent, prefs.getString(SmbHistory.DISCOVERED, ""), recentOnly, new LanScanner.Listener() {
                     private boolean active() { return !disposed && discovery == page && scanner == scan; }
+                    public void networkChanged() { main.post(() -> {
+                        if (active()) schedule.run();
+                    }); }
                     public void found(String endpoint) { main.post(() -> {
                         if (!active()) return;
+                        if (!recentOnly) {
+                            String before = prefs.getString(SmbHistory.DISCOVERED, "");
+                            String after = SmbHistory.discovered(endpoint, before);
+                            if (!after.equals(before)) prefs.edit().putString(SmbHistory.DISCOVERED, after).apply();
+                        }
                         offline.remove(endpoint);
                         if (!online.add(endpoint)) return;
                         // Never move cards while the remote is focused on the grid.

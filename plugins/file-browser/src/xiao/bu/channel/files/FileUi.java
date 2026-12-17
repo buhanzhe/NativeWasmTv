@@ -81,9 +81,14 @@ final class FileUi {
             int height=(int)Math.ceil(previewWidth(width)*9/16+52*density);
             setMeasuredDimension(width,resolveSize(height,heightSpec));
         }
+        private float titleSize() {
+            return entry == null && kind == 2 && getWidth() < 150 * density ? 11.5f * density : 14 * density;
+        }
         private void fit(){
             float width=Math.max(1,getWidth()-16*density);
-            text.setTextSize(14*density);shortTitle=TextUtils.ellipsize(title,text,width,TextUtils.TruncateAt.END).toString();
+            text.setTextSize(titleSize());
+            shortTitle=TextUtils.ellipsize(title,text,width,entry == null && kind == 2
+                    ? TextUtils.TruncateAt.MIDDLE : TextUtils.TruncateAt.END).toString();
             text.setTextSize(10*density);shortDetail=TextUtils.ellipsize(detail,text,width,TextUtils.TruncateAt.END).toString();
             float tw=previewWidth(getWidth()),th=tw*9/16;
             previewRect.set(8*density,8*density,8*density+tw,8*density+th);
@@ -123,7 +128,7 @@ final class FileUi {
                 p.setColor(0xd51b2a3f);c.drawCircle(previewRect.right-15*density,previewRect.bottom-14*density,9*density,p);
                 p.setColor(INK);c.drawPath(videoMark,p);
             }
-            text.setColor(INK);text.setTextSize(14*density);c.drawText(shortTitle,previewRect.left,previewRect.bottom+18*density,text);
+            text.setColor(INK);text.setTextSize(titleSize());c.drawText(shortTitle,previewRect.left,previewRect.bottom+18*density,text);
             text.setColor(MUTED);text.setTextSize(10*density);c.drawText(shortDetail,previewRect.left,previewRect.bottom+34*density,text);
         }
     }

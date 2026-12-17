@@ -7,9 +7,14 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** Bounded IPv4 discovery on directly connected LANs. API-14 Java APIs only. */
+/** Bounded discovery on a single active Wi-Fi subnet. */
 public final class LanScanner implements Closeable {
+    interface Route {
+        boolean current();
+        void bind(Socket socket) throws IOException;
+    }
     public interface Listener {
+        default void networkChanged() {}
         void found(String address);
         default void skipped(String address) {}
         default void unavailable(String address) {}
@@ -22,39 +27,22 @@ public final class LanScanner implements Closeable {
     public LanScanner(){this(16);}
     public LanScanner(int parallelism){workers=Executors.newFixedThreadPool(Math.max(1,Math.min(24,parallelism)));}
 
-    public void start(final Listener listener) {
-        start(Collections.<String>emptyList(), false, listener);
-    }
-    public void start(final List<String> recent, final boolean recentOnly, final Listener listener) {
+    void start(WifiLan wifi, List<String> recent, String discovered, boolean recentOnly, Listener listener) {
         Thread coordinator = new Thread(() -> {
-            LinkedHashSet<String> hosts = new LinkedHashSet<>(); boolean limited = false;
-            try {
-                Enumeration<NetworkInterface> networks = NetworkInterface.getNetworkInterfaces();
-                while (networks != null && networks.hasMoreElements()) {
-                    NetworkInterface network = networks.nextElement();
-                    if (!network.isUp() || network.isLoopback()) continue;
-                    for (InterfaceAddress iface : network.getInterfaceAddresses()) {
-                        InetAddress address = iface.getAddress();
-                        if (!(address instanceof Inet4Address) || address.isLoopbackAddress() || address.isLinkLocalAddress()) continue;
-                        int prefix = iface.getNetworkPrefixLength();
-                        if (prefix < 0 || prefix > 30) continue;
-                        if (prefix < 24) limited = true;
-                        for (String host : subnet(address.getAddress(), Math.max(24, prefix))) {
-                            if (!host.equals(address.getHostAddress()) && hosts.size() < 1024) hosts.add(host);
-                        }
-                    }
-                }
-            } catch (SocketException ignored) {}
-            List<String> targets = prioritize(hosts, recent, recentOnly);
+            if (cancelled || wifi == null || !wifi.current()) {
+                if (!cancelled) listener.networkChanged();
+                close();
+                return;
+            }
+            Set<String> hosts = new LinkedHashSet<>(subnet(wifi.address.getAddress(), Math.max(24, wifi.prefix)));
+            hosts.remove(wifi.address.getHostAddress());
+            List<String> targets = prioritize(hosts, recent, discovered, recentOnly);
             for (String saved : recent) {
                 String endpoint = SmbHistory.endpoint(saved);
-                if (!cancelled && !targets.contains(endpoint)) {
-                    if (hosts.isEmpty()) listener.unavailable(endpoint);
-                    else listener.skipped(endpoint);
-                }
+                if (!cancelled && !targets.contains(endpoint)) listener.skipped(endpoint);
             }
-            if (!cancelled) probe(targets, 445, 650, listener, limited,
-                    prioritize(hosts, recent, true).size());
+            if (!cancelled) probe(targets, 445, 650, listener, wifi.prefix < 24,
+                    prioritize(hosts, recent, "", true).size(), wifi);
             else workers.shutdownNow();
         }, "files-lan-scan");
         coordinator.setDaemon(true); coordinator.start();
@@ -69,25 +57,29 @@ public final class LanScanner implements Closeable {
     }
     // Only recheck literal IPs on a directly connected subnet. Don't resolve saved names
     // or contact an off-network server until the user explicitly selects it.
-    static List<String> prioritize(Set<String> hosts, List<String> recent, boolean recentOnly) {
+    static List<String> prioritize(Set<String> hosts, List<String> recent, String discovered, boolean recentOnly) {
         Set<String> ordered = new LinkedHashSet<>();
         for (String address : recent) {
             try {
                 java.net.URI uri = SmbAddress.parse(address);
-                if (hosts.contains(uri.getHost()) || "127.0.0.1".equals(uri.getHost())) ordered.add(SmbHistory.endpoint(address));
+                if (hosts.contains(uri.getHost())) ordered.add(SmbHistory.endpoint(address));
             } catch (Exception ignored) {}
         }
         if (!recentOnly) {
+            // Discovery history is only a hint. Never expand the search beyond this Wi-Fi subnet,
+            // probe arbitrary saved ports, or report a device as online without a fresh response.
+            for (String endpoint : discovered.split("\\n")) {
+                String ip = endpoint.endsWith(":1445") ? endpoint.substring(0, endpoint.length() - 5) : endpoint;
+                if (hosts.contains(ip)) ordered.add(endpoint);
+            }
             ordered.addAll(hosts);
             // Guest services can be forwarded while Windows blocks inbound 445.
             for (String host : hosts) ordered.add(host + ":1445");
         }
         return new ArrayList<>(ordered);
     }
-    void probe(List<String> hosts, int port, int timeout, Listener listener, boolean limited) {
-        probe(hosts, port, timeout, listener, limited, 0);
-    }
-    private void probe(List<String> hosts, int port, int timeout, Listener listener, boolean limited, int priorityCount) {
+    void probe(List<String> hosts, int port, int timeout, Listener listener, boolean limited,
+            int priorityCount, Route route) {
         AtomicInteger completed = new AtomicInteger(); CountDownLatch done = new CountDownLatch(hosts.size());
         try {
             int index = 0;
@@ -99,13 +91,19 @@ public final class LanScanner implements Closeable {
                     try (Socket socket = new Socket()) {
                         synchronized (sockets) { if (cancelled) return; sockets.add(socket); }
                         try {
+                            if (!route.current()) {
+                                if (!cancelled) listener.networkChanged();
+                                close();
+                                return;
+                            }
+                            route.bind(socket);
                             int colon = host.indexOf(':');
                             String address = colon < 0 ? host : host.substring(0, colon);
                             int servicePort = colon < 0 ? port : Integer.parseInt(host.substring(colon + 1));
                             socket.connect(new InetSocketAddress(address, servicePort), waitMs);
                             if (!cancelled) listener.found(host);
                         } finally { sockets.remove(socket); }
-                    } catch (IOException ignored) { if (!cancelled) listener.unavailable(host);
+                    } catch (IOException | SecurityException ignored) { if (!cancelled) listener.unavailable(host);
                     } finally { int count = completed.incrementAndGet(); if (!cancelled) listener.progress(count, hosts.size()); done.countDown(); }
                 });
             }

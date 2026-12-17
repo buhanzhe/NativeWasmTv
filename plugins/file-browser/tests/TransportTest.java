@@ -16,7 +16,12 @@ public final class TransportTest {
                 public void found(String address){results.add("online " + address);}
                 public void unavailable(String address){results.add("offline " + address);}
                 public void progress(int a,int b){} public void finished(boolean limited){}
-            },false);
+            }, false, 0, new LanScanner.Route() {
+                public boolean current() { return true; }
+                public void bind(Socket socket) throws IOException {
+                    socket.bind(new InetSocketAddress("127.0.0.1", 0));
+                }
+            });
         }
         check(results.equals(Collections.singletonList((online ? "online " : "offline ") + endpoint)), "recent status " + results);
     }
@@ -72,10 +77,40 @@ public final class TransportTest {
         check(recent.equals(Arrays.asList(changed, custom)), "history deduplicates host/port and drops userinfo");
         Set<String> hosts = new LinkedHashSet<>(Arrays.asList("192.168.1.2", "192.168.1.9"));
         recent.add("smb://192.168.2.1/");
-        check(LanScanner.prioritize(hosts, recent, false).equals(Arrays.asList("192.168.1.9", "192.168.1.9:1445", "192.168.1.2", "192.168.1.2:1445")),
+        check(LanScanner.prioritize(hosts, recent, "", false).equals(Arrays.asList("192.168.1.9", "192.168.1.9:1445", "192.168.1.2", "192.168.1.2:1445")),
                 "recheck recent LAN endpoints first without probing remote networks");
-        check(LanScanner.prioritize(hosts, recent, true).equals(Arrays.asList("192.168.1.9", "192.168.1.9:1445")),
+        check(LanScanner.prioritize(hosts, recent, "", true).equals(Arrays.asList("192.168.1.9", "192.168.1.9:1445")),
                 "periodic checks only touch recent local endpoints");
+        String seen = SmbHistory.discovered("192.168.1.2:1445", "");
+        seen = SmbHistory.discovered("192.168.1.2:1445", seen);
+        check(seen.equals("192.168.1.2:1445"), "deduplicate unconnected services");
+        check(SmbHistory.discovered("user:pass@host", seen).equals(seen), "no credentials in discovery history");
+        seen += "\n192.168.2.1\n192.168.1.2:8888\nlocalhost\n127.0.0.1";
+        recent.add("smb://127.0.0.1:1445/");
+        check(LanScanner.prioritize(hosts, recent, seen, false).equals(Arrays.asList(
+                "192.168.1.9", "192.168.1.9:1445", "192.168.1.2:1445", "192.168.1.2")),
+                "recent, then discovered, then the remaining Wi-Fi subnet");
+        check(LanScanner.prioritize(hosts, recent, seen, true).equals(Arrays.asList("192.168.1.9", "192.168.1.9:1445")),
+                "no timer probes for merely discovered services");
+        check(LanScanner.prioritize(Collections.<String>emptySet(), recent, seen, false).isEmpty(),
+                "no local targets without Wi-Fi, even for saved loopback endpoints");
+        seen = "";
+        for (int i = 1; i <= 50; i++) seen = SmbHistory.discovered("192.168.1." + i, seen);
+        check(seen.split("\n").length == 32 && seen.startsWith("192.168.1.50\n"), "bounded discovery history");
+        AtomicInteger binds = new AtomicInteger(), changes = new AtomicInteger();
+        try (LanScanner scan = new LanScanner(1)) {
+            scan.probe(Arrays.asList("127.0.0.1", "127.0.0.1"), 445, 100, new LanScanner.Listener() {
+                public void networkChanged() { changes.incrementAndGet(); }
+                public void found(String s) { throw new AssertionError("non-Wi-Fi probe"); }
+                public void progress(int a, int b) {}
+                public void finished(boolean limited) { throw new AssertionError("reported success after network loss"); }
+            }, false, 0, new LanScanner.Route() {
+                public boolean current() { return false; }
+                public void bind(Socket socket) { binds.incrementAndGet(); }
+            });
+        }
+        check(changes.get() == 1 && binds.get() == 0, "cancel before socket bind when Wi-Fi is lost");
+        System.out.println("PASS Wi-Fi scope / discovery priority / disconnected route cancellation");
         check(SmbConnection.offline(new IOException(new java.net.ConnectException()))
                 && !SmbConnection.offline(new IllegalArgumentException()), "distinguish unreachable and invalid address");
         for (int i = 1; i < 20; i++) history = SmbHistory.encode("smb://10.0.0." + i + "/", history);
