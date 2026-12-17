@@ -141,8 +141,10 @@ final class ChannelCatalog {
     static synchronized Group[] restorePlayableGroups() {
         // Rebuild from the owned catalog, which always supplies built-in rows
         // when imported/disabled groups contain no playable channels.
-        GROUPS = buildGroups();
-        return GROUPS;
+        Group[] restored = buildGroups();
+        GROUPS = restored;
+        // A concurrent catalog refresh may already have published another array.
+        return restored;
     }
 
     static int playableGroupIndex(Group[] groups, int preferred) {
@@ -162,7 +164,8 @@ final class ChannelCatalog {
         if (channels == null) return new Channel[0];
         int count = 0;
         for (Channel channel : channels) if (channel != null) count++;
-        if (count == channels.length) return channels;
+        // The caller may reuse its import buffer after publishing the group.
+        if (count == channels.length) return channels.clone();
         Channel[] result = new Channel[count];
         int index = 0;
         for (Channel channel : channels) if (channel != null) result[index++] = channel;

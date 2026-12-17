@@ -63,6 +63,7 @@ final class ChannelHealth {
     boolean bad(Channel c){State s=cached(c);return s!=null&&s.fresh()&&s.status<0;}
     int source(Channel c,int fallback){State s=cached(c);return s!=null&&s.fresh()&&s.status>0&&s.source>=0&&s.source<c.sourceCount()?s.source:fallback;}
     void success(Channel c,int source){
+        if (c == null) return;
         String id=keys.get(c);State s=new State(1,source);
         if (id != null) recordSuccess(id, s);
         else synchronized (queue) {

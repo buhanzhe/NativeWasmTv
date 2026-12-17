@@ -111,6 +111,14 @@ final class HttpStreamResolver {
                     || uri.getHost() == null || uri.getUserInfo() != null) return false;
             String path = uri.getPath();
             if (path != null && path.toLowerCase(Locale.US).endsWith(".m3u8")) return true;
+            // TVBox also returns signed routes such as /m3u8/69384?auth_key=...
+            // Keep the signature intact and leave segments and keys on the media path.
+            if (path != null) {
+                int slash = path.lastIndexOf('/');
+                if (slash >= 5 && slash + 1 < path.length()
+                        && path.regionMatches(true, slash - 5, "/m3u8/", 0, 6)
+                        && path.indexOf('.', slash + 1) < 0) return true;
+            }
             String query = uri.getRawQuery();
             if (query != null) for (String parameter : query.split("&")) {
                 if ("format=m3u8".equalsIgnoreCase(parameter)

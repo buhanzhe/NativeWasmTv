@@ -18,7 +18,7 @@ public class SharedPreferences{
  public boolean getBoolean(String k,boolean d){Object v=data.get(k);return v==null?d:(Boolean)v;}
  public Set<String> getStringSet(String k,Set<String>d){Object v=data.get(k);return v==null?d:(Set<String>)v;}
  public boolean contains(String k){return data.containsKey(k);}public Editor edit(){return new Editor();}
- public class Editor{public Editor putString(String k,String v){data.put(k,v);return this;}public Editor putStringSet(String k,Set<String> v){data.put(k,v);return this;}public Editor putBoolean(String k,boolean v){data.put(k,v);return this;}public void apply(){}}
+ public class Editor{public Editor putString(String k,String v){data.put(k,v);return this;}public Editor putStringSet(String k,Set<String> v){data.put(k,v);return this;}public Editor putBoolean(String k,boolean v){data.put(k,v);return this;}public void apply(){}public boolean commit(){return true;}}
 }''',
 'android/content/Context.java':'''package android.content;public class Context{public final SharedPreferences prefs=new SharedPreferences();public Context getApplicationContext(){return this;}public SharedPreferences getSharedPreferences(String n,int m){return prefs;}}''',
 'android/os/Build.java':'package android.os;public class Build{public static String FINGERPRINT="fixture";public static class VERSION{public static int SDK_INT=19;}}',
@@ -91,6 +91,89 @@ public class TenBitCheck{
  }
 }''',
 }
+src = root/'app/src/main/java/xiao/bu/tv'
+runtime = (src/'PythonRuntimeRelease.java').read_text(encoding='utf8')
+resolver = (src/'YangshipinWebResolver.java').read_text(encoding='utf8')
+main = (src/'MainActivity.java').read_text(encoding='utf8')
+assert main.count('yangshipinResolver.destroy()') == 1
+assert 'yangshipinResolver.cancel()' in main
+files['xiao/bu/tv/RuntimeCheck.java'] = r'''package xiao.bu.tv;
+import java.io.*;
+import java.util.regex.Pattern;
+import java.util.zip.*;
+import java.util.concurrent.*;
+import android.content.SharedPreferences;
+class RuntimeCheck {
+ static class Context {Context getApplicationContext(){return this;}}
+ static class SystemClock {static long elapsedRealtime(){return 1;}}
+ static long lastCheck;
+ static final String NEXT_DIGEST="python-next";
+ static final SharedPreferences prefs=new SharedPreferences();
+ static SharedPreferences preferences(Context c){return prefs;}
+ static File usableArchive(Context c,String name){return name.isEmpty()?null:new File(name);}
+ static int requests;
+ static File remote;
+ static class Artifact {String sha256=remote.getPath();}
+ static final CountDownLatch started=new CountDownLatch(1),resume=new CountDownLatch(1);
+ static Artifact resolve(Context c,boolean cached){requests++;return new Artifact();}
+ static File download(Context c,Artifact release)throws Exception{
+  started.countDown();resume.await(3,TimeUnit.SECONDS);return new File(release.sha256);
+ }
+ static File archive(String path)throws Exception{
+  File file=File.createTempFile("runtime-",".jar");file.deleteOnExit();
+  try(ZipOutputStream out=new ZipOutputStream(new FileOutputStream(file))){
+   out.putNextEntry(new ZipEntry(path));out.closeEntry();
+  }
+  return file;
+ }
+ RUNTIME
+ static class ViewGroup {void removeView(Page page){}}
+ static class Page {
+  void removeCallbacks(Object task){} void stopLoading(){} void loadUrl(String url){}
+  Object getParent(){return null;} void destroy(){}
+ }
+ Object traceKeepAlive;
+ Page webView=new Page();
+ int cancellationGeneration;
+ ExecutorService nativeWorkers=Executors.newSingleThreadExecutor();
+ void clearPending(boolean stop){}
+ LIFECYCLE
+ static void ok(boolean value){if(!value)throw new AssertionError();}
+ public static void main(String[] args)throws Exception{
+  ok(requiresCrypto("try:\n    from Crypto.Cipher import AES"));
+  ok(requiresCrypto("import Crypto"));
+  ok(!requiresCrypto("# import Crypto\nfrom CryptoUtils import AES"));
+  File old=archive("runtime/base/spider.py");
+  File arm32=archive("runtime/lib/python3.11/Crypto/__init__.py");
+  File arm64=archive("runtime/Crypto/__init__.py");
+  prefs.data.put("python",old.getPath());
+  ok(prepare(null,false).equals(old)&&requests==0);
+  remote=arm32;
+  Context context=new Context();
+  FutureTask<File> page=new FutureTask<>(()->prepare(context,true));
+  new Thread(page).start();
+  ok(started.await(2,TimeUnit.SECONDS));
+  ok(page.cancel(true));
+  FutureTask<File> shared=initialDownload(context);
+  resume.countDown();
+  ok(shared.get(2,TimeUnit.SECONDS).equals(arm32));
+  ok(prepare(context,true).equals(arm32)&&requests==1);
+  prefs.data.put(NEXT_DIGEST,arm64.getPath());
+  ok(prepare(null,true).equals(arm64)&&requests==1);
+  prefs.data.put(NEXT_DIGEST,old.getPath());
+  prefs.data.put("python",arm32.getPath());
+  ok(prepare(null,true).equals(arm32)&&requests==1);
+  RuntimeCheck receiver=new RuntimeCheck();
+  try{
+   receiver.cancel();
+   ok(receiver.webView==null&&receiver.cancellationGeneration==1);
+   ok(receiver.nativeWorkers.submit(()->true).get(1,TimeUnit.SECONDS));
+  }finally{receiver.destroy();}
+  ok(receiver.nativeWorkers.isShutdown());
+  System.out.println("PASS Python dependency selection and reusable cast resolver");
+ }
+}'''.replace('RUNTIME',runtime[runtime.index('private static final Pattern CRYPTO_IMPORT'):runtime.index('    static String upgradeNotice')]+
+            runtime[runtime.index('static File prepare('):runtime.index('    static void activate(')]).replace('LIFECYCLE',method(resolver,'    void destroy()')+method(resolver,'    void cancel()'))
 with tempfile.TemporaryDirectory(prefix='ntv-bugly-current-') as temp:
  out=Path(temp)
  for name,text in files.items():
@@ -101,5 +184,6 @@ with tempfile.TemporaryDirectory(prefix='ntv-bugly-current-') as temp:
  for scenario in ['empty','hevc','avc','cache','fail','legacy']:
   subprocess.run([str(jdk/'java.exe'),'-cp',temp,'xiao.bu.tv.CurrentCheck',scenario],check=True,timeout=6)
  subprocess.run([str(jdk/'java.exe'),'-cp',temp,'xiao.bu.tv.DialogCheck'],check=True,timeout=6)
+ subprocess.run([str(jdk/'java.exe'),'-cp',temp,'xiao.bu.tv.RuntimeCheck'],check=True,timeout=6)
  for scenario in ['normal','fail','legacy']:
   subprocess.run([str(jdk/'java.exe'),'-cp',temp,'xiao.bu.tv.TenBitCheck',scenario],check=True,timeout=6)

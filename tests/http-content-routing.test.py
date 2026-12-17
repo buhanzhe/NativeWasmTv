@@ -36,6 +36,10 @@ public class HttpContentRoutingCheck {
  }
  public static void main(String[] args)throws Exception {
   check(HttpStreamResolver.shouldResolve("https://test/live.m3u8"),"Known HLS must verify response");
+  check(HttpStreamResolver.isExplicitHlsUrl("https://test/m3u8/69384?auth_key=abc"),"TVBox signed HLS endpoint");
+  check(HttpStreamResolver.isExplicitHlsUrl("https://test/v1/M3U8/movie-1"),"Nested HLS endpoint");
+  for(String path:new String[]{"/m3u8/file.ts","/m3u8/file.key","/m3u8/dir/123","/m3u8/","/v?src=/m3u8/123"})
+   check(!HttpStreamResolver.isExplicitHlsUrl("https://test"+path),"Not an HLS endpoint: "+path);
   check(!HttpStreamResolver.shouldResolve("rtsp://test/live"),"Do not HTTP-probe RTSP");
   check(!HttpStreamResolver.shouldResolve("rtp://239.3.1.129:8008"),"Do not HTTP-probe RTP multicast");
   check(!HttpStreamResolver.shouldResolve("udp://239.3.1.129:8008"),"Do not HTTP-probe UDP multicast");

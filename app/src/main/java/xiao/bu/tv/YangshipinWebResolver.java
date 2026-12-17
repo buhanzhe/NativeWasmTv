@@ -218,6 +218,7 @@ final class YangshipinWebResolver {
     }
 
     private int lifecycleGeneration;
+    private volatile int cancellationGeneration;
 
     private void onRendererGone(WebView failed, boolean crashed) {
         if (failed != webView) return;
@@ -244,9 +245,12 @@ final class YangshipinWebResolver {
 
     void resolve(final int requestId, final Channel channel, final String definition,
             final boolean fresh, final Callback callback) {
+        final int generation = cancellationGeneration;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                if (generation != cancellationGeneration || nativeWorkers.isShutdown()
+                        || activity.isFinishing()) return;
                 clearPending(false);
                 if (channel.yangshipinPid == null || channel.yangshipinPid.length() == 0) {
                     callback.onFailed(requestId, "频道缺少央视频 pid");
@@ -634,8 +638,15 @@ final class YangshipinWebResolver {
     }
 
     void destroy() {
-        clearPending(false);
         nativeWorkers.shutdownNow();
+        cancel();
+    }
+
+    // Receiver takeover is temporary. Keep the executor available for the
+    // next local channel, but discard all state belonging to the old page.
+    void cancel() {
+        cancellationGeneration++;
+        clearPending(false);
         if (webView == null) {
             return;
         }

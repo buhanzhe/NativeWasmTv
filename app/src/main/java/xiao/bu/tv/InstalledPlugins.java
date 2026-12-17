@@ -18,6 +18,7 @@ final class InstalledPlugins {
     private static PythonPlugin python;
     private static String pythonDigest;
     private static File pythonArchive;
+    private static boolean pythonHasCrypto;
 
     static File installed(Context context, String id) throws IOException {
         entryFor(id);
@@ -75,22 +76,26 @@ final class InstalledPlugins {
     }
 
     static JSONObject python(Context context, JSONObject request) throws Exception {
-        return pythonRuntime(context).invoke(request);
+        return pythonRuntime(context, PythonRuntimeRelease.requiresCrypto(request.optString("source"))).invoke(request);
     }
 
-    private static synchronized PythonPlugin pythonRuntime(Context context) throws Exception {
+    private static synchronized PythonPlugin pythonRuntime(Context context, boolean needsCrypto) throws Exception {
         if (python != null) {
             if (!digest(context, "python").equals(pythonDigest))
                 throw new IOException("请重启 nTv 以启用新 Python 插件");
             PythonRuntimeRelease.refresh(context, pythonArchive);
+            if (needsCrypto && !pythonHasCrypto)
+                throw new IOException(PythonRuntimeRelease.upgradeNotice(context));
             return python;
         }
-        File archive = PythonRuntimeRelease.prepare(context);
+        File archive = PythonRuntimeRelease.prepare(context, needsCrypto);
+        boolean hasCrypto = PythonRuntimeRelease.hasCrypto(archive);
         PythonPlugin runtime = loader(context, archive).loadClass(PYTHON_ENTRY)
                 .asSubclass(PythonPlugin.class).getConstructor().newInstance();
         runtime.initialize(context.getApplicationContext(), archive);
         pythonDigest = archive.getName().substring(0, 64);
         pythonArchive = archive;
+        pythonHasCrypto = hasCrypto;
         PythonRuntimeRelease.activate(context, pythonDigest);
         PythonRuntimeRelease.refresh(context, archive);
         return python = runtime;

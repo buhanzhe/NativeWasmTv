@@ -337,6 +337,7 @@ tools/
 !/tests/epg-guide-days.test.py
 !/tests/bugly-current-regressions.test.py
 !/tests/channel-health-cancel.test.py
+!/tests/channel-group-visibility.test.py
 !/app/src/androidTest/java/xiao/bu/tv/SevenDayLocalFixture.java
 !/app/src/androidTest/java/xiao/bu/tv/ThemeRestartInstrumentation.java
 !/tests/system-source-fallback.test.py

@@ -94,6 +94,7 @@ public class HlsStreamFailureCheck {
  AesSegmentKey aesSegmentKey(String u){return aesUrls.contains(u)?new AesSegmentKey():null;}
  byte[] downloadRaw(String u){throw new AssertionError("Clear TS must not use whole-response prefetch");}
  byte[] decryptAes128Segment(String u,AesSegmentKey key){return new byte[188];}
+ byte[] decryptAes128Segment(String u,AesSegmentKey key,OutputStream player){return decryptAes128Segment(u,key);}
  byte[] transformCjsSegment(String u){return new byte[188];}
  boolean needsCjsTransform(String u){return false;}boolean needsSpecialDecrypt(String u){return false;}
  boolean hasAesSegmentKey(String u){return aesUrls.contains(u);}boolean hasGenericSegmentTask(String u){return genericSegmentTasks.containsKey(u);}

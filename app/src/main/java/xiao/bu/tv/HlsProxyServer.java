@@ -1522,7 +1522,9 @@ final class HlsProxyServer implements Closeable {
         }
         AesSegmentKey aesKey = aesSegmentKey(originUrl);
         if (aesKey != null) {
-            return new ProxyResponse("video/MP2T", decryptAes128Segment(originUrl, aesKey));
+            byte[] clear = decryptAes128Segment(originUrl, aesKey,
+                    finiteMedia && !metadataProbeMode && !byteRangeMediaPlaylist ? player : null);
+            return clear == null ? null : new ProxyResponse("video/MP2T", clear);
         }
         if (isTransportStream(originUrl, null) && needsH5eDecrypt(originUrl)) {
             return new ProxyResponse("video/MP2T", getCctvSegment(originUrl));
@@ -2389,10 +2391,11 @@ final class HlsProxyServer implements Closeable {
 
     private byte[] decryptAes128Segment(String originUrl, AesSegmentKey segmentKey)
             throws IOException {
-        byte[] encrypted = downloadRaw(originUrl);
-        if ((encrypted.length & 15) != 0) {
-            throw new IOException("AES-128 segment length is not block aligned");
-        }
+        return decryptAes128Segment(originUrl, segmentKey, null);
+    }
+
+    private byte[] decryptAes128Segment(String originUrl, AesSegmentKey segmentKey, OutputStream player)
+            throws IOException {
         byte[] key;
         synchronized (aesKeyCache) {
             key = aesKeyCache.get(segmentKey.keyUrl);
@@ -2411,10 +2414,20 @@ final class HlsProxyServer implements Closeable {
                 aesKeyCache.put(segmentKey.keyUrl, key);
             }
         }
+        Cipher cipher;
         try {
-            Cipher cipher = Cipher.getInstance("AES/CBC/NoPadding");
+            cipher = Cipher.getInstance("AES/CBC/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
                     new IvParameterSpec(segmentKey.iv));
+        } catch (java.security.GeneralSecurityException error) {
+            throw new IOException("Unable to initialize AES-128 HLS segment", error);
+        }
+        byte[] encrypted = downloadRaw(originUrl, player, cipher);
+        if (encrypted == null) return null; // Already streamed to this player.
+        if ((encrypted.length & 15) != 0) {
+            throw new IOException("AES-128 segment length is not block aligned");
+        }
+        try {
             long started = SystemClock.elapsedRealtime();
             byte[] decrypted = cipher.doFinal(encrypted);
             logDecryptedSegmentCost(originUrl, SystemClock.elapsedRealtime() - started);
@@ -2440,6 +2453,10 @@ final class HlsProxyServer implements Closeable {
     }
 
     private byte[] downloadRaw(String originUrl) throws IOException {
+        return downloadRaw(originUrl, null, null);
+    }
+
+    private byte[] downloadRaw(String originUrl, OutputStream player, Cipher cipher) throws IOException {
         long downloadStarted = SystemClock.elapsedRealtime();
         HttpURLConnection connection = null;
         boolean consumed = false;
@@ -2452,6 +2469,23 @@ final class HlsProxyServer implements Closeable {
             int status = connection.getResponseCode();
             if (status < 200 || status >= 300) {
                 throw new IOException("Upstream HTTP " + status);
+            }
+            long length = contentLength(connection);
+            if (player != null && (length < 0 || length > Math.min(MAX_BUFFERED_RESPONSE_BYTES, 2 * 1024 * 1024))) {
+                if (length >= 0 && (length & 15) != 0) {
+                    throw new IOException("AES-128 segment length is not block aligned");
+                }
+                InputStream body = connection.getInputStream();
+                try (InputStream input = new UpstreamInputStream(body, true)) {
+                    streamAesSegment(input, player, cipher, length, originUrl);
+                    consumed = true;
+                    lastMediaSegmentServedAt = SystemClock.elapsedRealtime();
+                } catch (IOException | RuntimeException error) {
+                    // Once the HTTP response starts we must never append a retry or a 502.
+                    throw new StreamingResponseException(error instanceof IOException
+                            ? (IOException) error : new IOException(error));
+                }
+                return null;
             }
             byte[] body = readUpstreamFully(connection.getInputStream(),
                     connection.getContentLength(),MAX_BUFFERED_RESPONSE_BYTES,
@@ -2468,6 +2502,42 @@ final class HlsProxyServer implements Closeable {
                 startupCost("失败请求", SystemClock.elapsedRealtime() - downloadStarted);
                 connection.disconnect();
             }
+        }
+    }
+
+    // Preserve the same CBC/NoPadding representation as the whole-segment path.
+    // Large VOD segments can exceed the heap budget even on a 720p display.
+    private void streamAesSegment(InputStream input, OutputStream player, Cipher cipher,
+            long length, String url) throws IOException {
+        byte[] block = streamCopyBuffer.get();
+        byte[] clear = new byte[block.length + 32];
+        HlsSegmentBitrate.Sample sample = segmentBitrate.begin(url);
+        long received = 0;
+        try {
+            writeStreamingHeaders(player, 200, "video/MP2T", length, null);
+            int count;
+            while ((count = input.read(block)) != -1) {
+                if (!running || playbackSuspended || Thread.currentThread().isInterrupted())
+                    throw new java.io.InterruptedIOException("HLS download cancelled");
+                received += count;
+                if (length >= 0 && received > length) throw new IOException("Oversized AES-128 segment");
+                int written = cipher.update(block, 0, count, clear, 0);
+                if (written > 0) {
+                    if (sample != null) sample.add(clear, 0, written);
+                    player.write(clear, 0, written);
+                }
+            }
+            if (received == 0 || (received & 15) != 0 || length >= 0 && received != length)
+                throw new IOException("Truncated AES-128 segment");
+            int finalBytes = cipher.doFinal(clear, 0);
+            if (finalBytes > 0) {
+                if (sample != null) sample.add(clear, 0, finalBytes);
+                player.write(clear, 0, finalBytes);
+            }
+            player.flush();
+            if (sample != null) segmentBitrate.complete(sample, SystemClock.elapsedRealtime());
+        } catch (java.security.GeneralSecurityException error) {
+            throw new IOException("Unable to stream AES-128 HLS segment", error);
         }
     }
 

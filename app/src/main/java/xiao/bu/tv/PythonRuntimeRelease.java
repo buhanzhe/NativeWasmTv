@@ -7,8 +7,12 @@ import android.os.SystemClock;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import java.util.zip.ZipFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -23,15 +27,70 @@ final class PythonRuntimeRelease {
 
     private PythonRuntimeRelease() { }
 
-    static File prepare(Context context) throws Exception {
+    private static final Pattern CRYPTO_IMPORT = Pattern.compile(
+            "(?m)^[ \\t]*(?:from|import)[ \\t]+Crypto(?:\\.|\\s|$)");
+
+    static boolean requiresCrypto(String source) {
+        return source != null && source.contains("Crypto") && CRYPTO_IMPORT.matcher(source).find();
+    }
+
+    static boolean hasCrypto(File file) throws IOException {
+        try (ZipFile archive = new ZipFile(file)) {
+            // ARM64 installs packages in the bridge root, ARM32 in the stdlib.
+            return archive.getEntry("runtime/Crypto/__init__.py") != null
+                    || archive.getEntry("runtime/lib/python3.11/Crypto/__init__.py") != null;
+        }
+    }
+
+    static String upgradeNotice(Context context) {
+        return preferences(context).getString(NEXT_DIGEST, "").isEmpty()
+                ? "当前 Python 缺少加密组件，请联网更新运行时后重启应用"
+                : "新版 Python 运行时已下载，请重启应用以启用加密组件";
+    }
+
+    static File prepare(Context context, boolean needsCrypto) throws Exception {
         SharedPreferences prefs = preferences(context);
         File pending = usableArchive(context, prefs.getString(NEXT_DIGEST, ""));
-        if (pending != null) return pending;
+        if (pending != null && (!needsCrypto || hasCrypto(pending))) return pending;
         File installed = usableArchive(context, prefs.getString("python", ""));
-        if (installed != null) return installed;
-        File downloaded = download(context, resolve(context, true));
-        lastCheck = SystemClock.elapsedRealtime();
+        if (installed != null && (!needsCrypto || hasCrypto(installed))) return installed;
+        // CPython cannot be replaced in this process once loaded. Resolve a
+        // compatible archive before initializing an old interpreter, not after.
+        File downloaded;
+        try {
+            downloaded = initialDownload(context).get();
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            throw cancelled;
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IOException("Python 运行时下载失败", failed);
+        }
+        if (needsCrypto && !hasCrypto(downloaded))
+            throw new IOException("此站点需要带加密组件的 Python 运行时，请更新后重试");
         return downloaded;
+    }
+
+    // The TVBox page timeout is shorter than the bounded transfer on older TVs.
+    // A cancelled page stops waiting, but the next page can reuse the same work.
+    private static FutureTask<File> preparing;
+    private static synchronized FutureTask<File> initialDownload(Context context) {
+        if (preparing != null && !preparing.isDone()) return preparing;
+        Context app = context.getApplicationContext();
+        FutureTask<File> task = new FutureTask<>(() -> {
+            Artifact release = resolve(app, true);
+            File file = download(app, release);
+            if (!preferences(app).edit().putString(NEXT_DIGEST, release.sha256).commit())
+                throw new IOException("无法保存待启用的 Python 运行时");
+            lastCheck = SystemClock.elapsedRealtime();
+            return file;
+        });
+        Thread worker = new Thread(task, "python-runtime-install");
+        worker.start();
+        preparing = task;
+        return task;
     }
 
     static void activate(Context context, String digest) {

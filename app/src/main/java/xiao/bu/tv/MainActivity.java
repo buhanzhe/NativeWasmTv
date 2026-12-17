@@ -6297,7 +6297,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         }
                         if (ku9ScriptResolver != null) ku9ScriptResolver.cancel();
                         if (cjsSiteResolver != null) cjsSiteResolver.cancel();
-                        if (yangshipinResolver != null) yangshipinResolver.destroy();
+                        if (yangshipinResolver != null) yangshipinResolver.cancel();
                         if (webSourceView != null) webSourceView.closePage();
                         clearSniffedResources();
                         abortChannelSwitchAnimation();
@@ -7220,26 +7220,27 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         if (groupIndex < 0) {
             groups = ChannelCatalog.restorePlayableGroups();
             groupIndex = ChannelCatalog.playableGroupIndex(groups, currentGroupIndex);
+            if (groupIndex < 0) {
+                // Use the built-in snapshot for this read only. Don't overwrite
+                // a concurrent playlist refresh or save a synthetic user group.
+                groups = ChannelCatalog.startupGroups(null);
+                groupIndex = 0;
+            }
         }
         currentGroupIndex = groupIndex;
         ChannelCatalog.Group group = groups[groupIndex];
-        if (group.channels != null && group.channels.length > 0) {
-            currentChannelIndex = ChannelCatalog.wrapIndex(
-                    group.channels, currentChannelIndex);
-        }
+        currentChannelIndex = ChannelCatalog.wrapIndex(group.channels, currentChannelIndex);
         return group;
     }
 
     private Channel currentChannel() {
-        if (quickChannel != null) return quickChannel;
-        if (multimediaReceiverChannel != null) return multimediaReceiverChannel;
+        Channel temporary = quickChannel;
+        if (temporary != null) return temporary;
+        Channel receiver = multimediaReceiverChannel;
+        if (receiver != null) return receiver;
         ChannelCatalog.Group group = currentGroup();
-        if (group.channels == null || group.channels.length == 0) {
-            throw new IllegalStateException("当前分组没有频道");
-        }
-        currentChannelIndex = ChannelCatalog.wrapIndex(
-                group.channels, currentChannelIndex);
-        return group.channels[currentChannelIndex];
+        int index = ChannelCatalog.wrapIndex(group.channels, currentChannelIndex);
+        return group.channels[index];
     }
 
     private static int catalogSource(ChannelCatalog.Group group, Channel channel) {
@@ -11739,7 +11740,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             return false;
         }
         return value.contains(".m3u8") || value.contains("format=m3u8")
-                || value.contains("type=m3u8");
+                || value.contains("type=m3u8")
+                || value.contains("/m3u8/") && HttpStreamResolver.isExplicitHlsUrl(sourceUrl);
     }
 
     /** Non-HLS media; HTTPS uses the Java streaming/TLS proxy on the playing device. */

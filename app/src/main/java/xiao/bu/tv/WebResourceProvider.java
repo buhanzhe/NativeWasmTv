@@ -21,11 +21,13 @@ public final class WebResourceProvider extends ContentProvider {
     private final ConcurrentHashMap<String,Flight> flights=new ConcurrentHashMap<>();
     private static final class Flight {final CountDownLatch headers=new CountDownLatch(1),done=new CountDownLatch(1);volatile boolean cacheable;}
     private final class Transfer {
-        final String id;final long created=SystemClock.elapsedRealtime();volatile Call call;volatile Response response;
-        ParcelFileDescriptor read,write;boolean cancelled,delivered,done;ScheduledFuture<?> deadline;
+        final String id;final long created=SystemClock.elapsedRealtime();volatile Call call;
+        ParcelFileDescriptor read,write;volatile boolean cancelled;boolean delivered,done;ScheduledFuture<?> deadline;
         Transfer(String value){id=value;}
         synchronized void cancel(){
-            cancelled=true;if(call!=null)call.cancel();if(response!=null)response.close();close(read);
+            // Only the thread reading the body may close it. Closing it here
+            // can drain the socket on the caller or race Okio's buffer.clear().
+            cancelled=true;if(call!=null)call.cancel();close(read);
             if(write!=null&&Build.VERSION.SDK_INT>=19)try{write.closeWithError("Web resource cancelled");}catch(IOException ignored){}
             else close(write);read=write=null;
         }
@@ -33,7 +35,7 @@ public final class WebResourceProvider extends ContentProvider {
             if(cancelled||delivered||read==null)throw new FileNotFoundException("Resource unavailable");
             ParcelFileDescriptor value=read;read=null;delivered=true;if(done){if(deadline!=null)deadline.cancel(false);transfers.remove(id,this);}return value;
         }
-        synchronized void finish(){done=true;response=null;write=null;if(delivered||cancelled){if(deadline!=null)deadline.cancel(false);transfers.remove(id,this);}}
+        synchronized void finish(){done=true;call=null;write=null;if(delivered||cancelled){if(deadline!=null)deadline.cancel(false);transfers.remove(id,this);}}
     }
     private static void close(ParcelFileDescriptor descriptor){if(descriptor!=null)try{descriptor.close();}catch(IOException ignored){}}
     @Override public boolean onCreate(){return true;}
@@ -93,6 +95,7 @@ public final class WebResourceProvider extends ContentProvider {
         Transfer created=new Transfer(id),existing=transfers.putIfAbsent(id,created),transfer=existing==null?created:existing;
         if(transfer.cancelled||existing!=null)return reply;
         boolean acquired=false,handed=false;Flight flight=null;String key=null;boolean leader=false;
+        Response localResponse=null;
         try{
             Request.Builder builder=new Request.Builder().url(args.getString("url"));
             if(args.getBoolean("document"))builder.tag(WebResourceHub.Kind.class,WebResourceHub.Kind.DOCUMENT);
@@ -114,7 +117,8 @@ public final class WebResourceProvider extends ContentProvider {
             acquired=slots.tryAcquire(100,TimeUnit.MILLISECONDS);if(!acquired)return reply;
             OkHttpClient transport=args.getBoolean("liteTls")?nativeClient():client();if(args.getBoolean("systemDns"))transport=transport.newBuilder().dns(LegacySystemDns.create()).build();
             Call call=transport.newCall(request);transfer.call=call;call.timeout().timeout(Math.max(1,until-SystemClock.elapsedRealtime()),TimeUnit.MILLISECONDS);if(transfer.cancelled)call.cancel();
-            Response response=call.execute();transfer.response=response;
+            Response response=call.execute();localResponse=response;
+            if(transfer.cancelled)return new Bundle();
             boolean accepted=response.code()==200&&response.body()!=null&&accepted(response,args.getBoolean("document"))&&(!args.getBoolean("anonymous")||"true".equals(response.header(PUBLIC)));
             if(leader){flight.cacheable=accepted&&!response.cacheControl().noStore()&&response.headers("Set-Cookie").isEmpty();flight.headers.countDown();}
             if(!accepted)return reply;
@@ -159,7 +163,18 @@ public final class WebResourceProvider extends ContentProvider {
             if(error instanceof InterruptedException)Thread.currentThread().interrupt();
             Bundle failure=new Bundle();failure.putString("failure",error instanceof java.net.UnknownHostException?"dns":error instanceof InterruptedIOException?"timeout":error instanceof javax.net.ssl.SSLException?"tls":"io");return failure;
         }
-        finally{if(!handed){transfer.cancel();transfers.remove(id,transfer);if(acquired)slots.release();if(leader&&flight!=null){flight.headers.countDown();flight.done.countDown();flights.remove(key,flight);}}}
+        finally{
+            if(!handed){
+                try {
+                    transfer.cancel();
+                    if(localResponse!=null)localResponse.close();
+                } finally {
+                    transfers.remove(id,transfer);
+                    if(acquired)slots.release();
+                    if(leader&&flight!=null){flight.headers.countDown();flight.done.countDown();flights.remove(key,flight);}
+                }
+            }
+        }
     }
     private static String key(Request request)throws Exception{
         MessageDigest digest=MessageDigest.getInstance("SHA-256");digest.update(request.url().toString().getBytes("UTF-8"));
