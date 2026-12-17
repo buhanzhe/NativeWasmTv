@@ -51,12 +51,8 @@ final class JarChannelRuntime {
                 if (Build.VERSION.SDK_INT >= 26) throw error;
                 AppLog.w("JarChannel", "Unable to load plugin with the original DEX cache", error);
                 // Older Android can lose access to optimized DEX while the JAR remains valid.
-                try {
-                    candidate = InstalledPlugins.channelRecoveryLoader(context, jar);
-                    resolved = entryConstructor(candidate, entry);
-                } catch (IOException | ClassNotFoundException | LinkageError retryError) {
-                    throw new IOException("无法载入插件，请检查电视存储空间后重新进入频道", retryError);
-                }
+                candidate = InstalledPlugins.channelRecoveryLoader(context, jar);
+                resolved = entryConstructor(candidate, entry);
             }
             loader = candidate;
             constructor = resolved;
@@ -84,6 +80,8 @@ final class JarChannelRuntime {
     private int hostVideoVisibility;
     private int generation;
     private boolean destroyed;
+    private boolean active = true;
+    private Runnable releaseCheck;
     private Callback callback;
     private PlaybackReport playbackReport;
     private android.webkit.WebView browser;
@@ -98,9 +96,29 @@ final class JarChannelRuntime {
         worker.execute(()->{
             try {
                 JarChannelSource spec=new JarChannelSource(source);
-                File jar=spec.installed.isEmpty() ? download(spec) : InstalledPlugins.installed(context,spec.installed);
-                if (jar==null) throw new IOException("本机未找到该频道插件，请重新导入插件订阅");
-                PreparedPlugin prepared = preparePlugin(spec, jar);
+                File initial = spec.installed.isEmpty() ? download(spec) : InstalledPlugins.installed(context, spec.installed);
+                if (initial == null) throw new IOException("本机未找到该频道插件，请重新导入插件订阅");
+                File selected = initial;
+                PreparedPlugin loaded;
+                try {
+                    loaded = preparePlugin(spec, initial);
+                } catch (Exception | LinkageError failure) {
+                    if (!spec.officialRelease || !JarPluginError.canRefresh(failure)) throw failure;
+                    AppLog.w("JarChannel", "Cached plugin entry failed, checking for a replacement", failure);
+                    try {
+                        selected = OfficialJarRelease.recoverLoadFailure(context, spec.url, initial);
+                    } catch (InterruptedException cancelled) {
+                        Thread.currentThread().interrupt();
+                        throw cancelled;
+                    } catch (Exception unavailable) {
+                        AppLog.w("JarChannel", "Unable to check for a replacement", unavailable);
+                        throw failure;
+                    }
+                    if (selected.equals(initial)) throw failure;
+                    loaded = preparePlugin(spec, selected);
+                }
+                final PreparedPlugin prepared = loaded;
+                final File jar = selected;
                 main.post(()->{
                     if(destroyed||token!=generation||!callback.current())return;
                     ChannelPlugin incoming=null;
@@ -214,20 +232,41 @@ final class JarChannelRuntime {
                             scheduleFullscreenLayout(content);
                         }
                         callback.ready();
+                        if (spec.officialRelease && token == generation && callback.current())
+                            watchRelease(spec.url, jar, token);
                         if(plugin instanceof ChannelPlugin.NativePage&&context instanceof MainActivity)
                             ((MainActivity)context).scheduleVideoInfoRefresh();
                     } catch(Exception|LinkageError e) {
                         if(incoming!=null)try{incoming.dispose();}catch(Throwable ignored){}
-                        callback.status("频道插件启动失败: "+e.getMessage());
+                        AppLog.e("JarChannel", "Plugin startup failed sdk=" + Build.VERSION.SDK_INT, e);
+                        callback.status("频道插件启动失败："+JarPluginError.describe(e, true));
                     }
                 });
             } catch(Exception|LinkageError e) {
-                AppLog.w("JarChannel", "Plugin load failed", e);
-                String reason = e.getMessage();
-                String detail = reason == null || reason.isEmpty() ? e.getClass().getSimpleName() : reason;
-                main.post(()->{if(!destroyed&&token==generation&&callback.current())callback.status("频道插件加载失败: "+detail);});
+                AppLog.e("JarChannel", "Plugin load failed sdk=" + Build.VERSION.SDK_INT, e);
+                String detail = JarPluginError.describe(e, false);
+                main.post(()->{if(!destroyed&&token==generation&&callback.current())callback.status("频道插件加载失败："+detail);});
             }
         });
+    }
+
+    private void watchRelease(String url, File running, int token) {
+        AppLog.i("JarChannel", "Release opened " + running.getName());
+        releaseCheck = new Runnable() {
+            @Override public void run() {
+                if (!active || destroyed || token != generation || releaseCheck != this) return;
+                OfficialJarRelease.checkForUpdate(context, url, running, () -> main.post(() -> {
+                    if (destroyed || token != generation || releaseCheck != this || !active) return;
+                    main.removeCallbacks(this);
+                    releaseCheck = null;
+                    if (callback != null && callback.current())
+                        android.widget.Toast.makeText(context, "频道插件已更新，重新进入后生效",
+                                android.widget.Toast.LENGTH_LONG).show();
+                }));
+                main.postDelayed(this, 120000L);
+            }
+        };
+        releaseCheck.run();
     }
 
     private PreparedPlugin preparePlugin(JarChannelSource spec, File jar) throws Exception {
@@ -275,6 +314,8 @@ final class JarChannelRuntime {
     }
     void close() {
         generation++;
+        if (releaseCheck != null) main.removeCallbacks(releaseCheck);
+        releaseCheck = null;
         callback=null;
         clearPlaybackReport();
         playingVod=false;
@@ -452,6 +493,11 @@ final class JarChannelRuntime {
     boolean dispatchKey(android.view.KeyEvent event){if(!visible())return false;if(browser!=null){browser.requestFocus();return browser.dispatchKeyEvent(event);}return view.dispatchKeyEvent(event);}
     boolean hasNativeFocus(){return visible()&&browser==null&&view.hasFocus();}
     void setActive(boolean active){
+        if (this.active != active && releaseCheck != null) {
+            main.removeCallbacks(releaseCheck);
+            if (active) main.post(releaseCheck);
+        }
+        this.active = active;
         if(plugin instanceof ChannelPlugin.NativePage){
             try{((ChannelPlugin.NativePage)plugin).setActive(active);}
             catch(RuntimeException|LinkageError error){failNativePage("active",error);return;}
@@ -467,7 +513,7 @@ final class JarChannelRuntime {
     private File download(JarChannelSource spec) throws Exception {
         File dir=new File(context.getFilesDir(),"channel-jars");
         if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("无法创建插件目录");
-        if (spec.officialRelease) return OfficialJarRelease.download(context, spec.url, dir);
+        if (spec.officialRelease) return OfficialJarRelease.download(context, spec.url, dir, false);
         File jar=new File(dir,spec.sha+".jar");
         if(jar.exists()) {
             try(InputStream in=new FileInputStream(jar)) {
@@ -479,7 +525,8 @@ final class JarChannelRuntime {
         try {
             // Verify each mirror before marking it healthy, including HTTP 200 error pages.
             RadioUiCatalog.downloadVerifiedRelease(OfficialJarRelease.pinnedRoutes(spec.url),temp,-1,spec.sha);
-            if(!temp.setReadOnly()||!temp.renameTo(jar))throw new IOException("无法保存插件");
+            if(!temp.setReadOnly())throw new IOException("无法将插件文件设为只读，请检查文件权限");
+            if(!temp.renameTo(jar))throw new IOException("无法保存插件，请检查应用存储是否可写");
             return jar;
         } finally {temp.delete();}
     }

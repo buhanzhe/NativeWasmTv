@@ -87,10 +87,32 @@
         <receiver
             android:name=".BootReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Some TV launchers send their own boot signal. Unlike the system
+             receiver these actions may come from a separate vendor UID. -->
+        <receiver android:name=".BootReceiver$TvStartup"
+            android:permission="android.permission.RECEIVE_BOOT_COMPLETED"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LETV_SCREENON" />
+                <action android:name="com.duokan.duokanplayer.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Only enabled for opted-in legacy devices. -->
+        <receiver android:name=".BootReceiver$NetworkReady"
+            android:enabled="false" android:exported="false">
+            <intent-filter>
+                <action android:name="android.net.wifi.STATE_CHANGE" />
+                <action android:name="android.net.conn.CONNECTIVITY_CHANGE" />
+                <action android:name="android.net.ethernet.ETH_STATE_CHANGED" />
+                <action android:name="mitv.network.ethernet.action.ETHERNET_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

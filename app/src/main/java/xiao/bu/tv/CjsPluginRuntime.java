@@ -572,13 +572,15 @@ public final class CjsPluginRuntime {
         final String resource=new URL(originalUrl).getPath();
         final int budgetMs=resource.endsWith(".so") ? 30000 : 8000;
         String url=GithubProxy.apply(originalUrl);
+        // A reset at the end of a GitHub request can consume the whole retry window.
+        boolean github = GithubProxy.githubSource(originalUrl) != null;
         AppLog.i(TAG,"Download begin resource="+resource);
         for(int attempt=0;attempt<2;attempt++) {
             if(Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Plugin download cancelled");
             long remaining=budgetMs-(android.os.SystemClock.elapsedRealtime()-startedAt);
             if(remaining<=0) throw new SocketTimeoutException("Plugin download timeout");
             try {
-                return downloadAttempt(url,maxBytes,attempt>0,(int)remaining);
+                return downloadAttempt(url,maxBytes,github || attempt>0,(int)remaining);
             } catch(IOException error) {
                 if(attempt!=0 || !retryableDownloadFailure(error)
                         || android.os.SystemClock.elapsedRealtime()-startedAt>=budgetMs) {
@@ -620,7 +622,7 @@ public final class CjsPluginRuntime {
                     output.write(buffer,0,count);
                 }
                 if(length>=0 && total!=length) throw new EOFException("Unexpected end of stream downloading plugin");
-                AppLog.i(TAG,"Download complete bytes="+total+" http1Retry="+http1
+                AppLog.i(TAG,"Download complete bytes="+total+" http1="+http1
                         +" waitMs="+(headersAt-startedAt)+" bodyMs="+(android.os.SystemClock.elapsedRealtime()-headersAt)
                         +" host="+connection.getURL().getHost());
                 return output.toByteArray();

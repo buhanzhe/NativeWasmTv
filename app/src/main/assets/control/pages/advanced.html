@@ -44,9 +44,21 @@
         <div class="switch-row">
           <div class="switch-copy">
             <b>开机自启动</b>
-            <div class="hint">开机后进入电视；管理端口从 9966 起自动顺延</div>
+            <div class="hint">开机后自动打开网页电视。部分设备还需在系统设置中允许自启动和后台弹出界面。</div>
           </div>
           <input id="autoStart" aria-label="开机自启动" type="checkbox" onchange="saveAutoStart()" />
+        </div>
+        <div id="autoStartDelayRow" class="browser-setting-row compact-select-row" style="display:none">
+          <div class="browser-setting-copy">
+            <label for="autoStartDelaySeconds">启动延时</label>
+            <div class="hint">开机后又回到桌面时，可适当延长等待时间。</div>
+          </div>
+          <select id="autoStartDelaySeconds" onchange="saveAutoStartDelay()">
+            <option value="0">立即启动</option>
+            <option value="3">3 秒</option>
+            <option value="6">6 秒</option>
+            <option value="10">10 秒</option>
+          </select>
         </div>
       </section>
       <section>

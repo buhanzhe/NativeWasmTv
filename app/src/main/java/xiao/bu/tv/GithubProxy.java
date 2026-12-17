@@ -57,6 +57,10 @@ final class GithubProxy {
 
     static String githubSource(String url) {
         String source = unwrap(url);
+        // Resolve GitHub's legacy Raw redirect before selecting a mirror or cache key.
+        if (source != null && source.startsWith("https://raw.github.com/")) {
+            source = "https://raw.githubusercontent.com/" + source.substring("https://raw.github.com/".length());
+        }
         try {
             java.net.URL parsed = new java.net.URL(source);
             String host = parsed.getHost();

@@ -40,10 +40,13 @@ final class InstalledPlugins {
                 info = new JSONObject(new String(RadioUiCatalog.read(stream, 4096), "UTF-8"));
             }
             String name = info.getString("entry");
-            if (info.getInt("api") != 1 || info.getInt("minSdk") < 14
-                    || info.getInt("minSdk") > Build.VERSION.SDK_INT
-                    || (id.isEmpty() ? !name.startsWith("xiao.bu.channel.") : !entryFor(id).equals(name)))
-                throw new IOException("插件类型或 Android 版本不兼容");
+            int minimum = info.getInt("minSdk");
+            if (minimum > Build.VERSION.SDK_INT)
+                throw new IOException("插件要求 Android API " + minimum + " 或更高，当前设备为 API " + Build.VERSION.SDK_INT);
+            if (info.getInt("api") != 1)
+                throw new IOException("插件接口版本不兼容，请检查插件和网页电视版本");
+            if (minimum < 14 || (id.isEmpty() ? !name.startsWith("xiao.bu.channel.") : !entryFor(id).equals(name)))
+                throw new IOException("插件包的类型或入口声明无效，请检查插件来源");
             if (py && (info.optJSONArray("abis") == null
                     || !info.getJSONArray("abis").toString().contains("\"" + pythonAbi() + "\"")
                     || zip.getEntry("runtime/lib/libntvpython.so") == null))
@@ -58,13 +61,15 @@ final class InstalledPlugins {
 
     static DexClassLoader channelRecoveryLoader(Context context, File jar) throws IOException {
         File cache = context.getCacheDir();
-        if (cache == null) throw new IOException("无法创建插件优化缓存");
+        if (cache == null) throw new IOException("系统未提供可用的应用缓存目录，请重启应用后重试");
         return loader(jar, new File(cache, "channel-plugin-dex"));
     }
 
     private static DexClassLoader loader(File jar, File dex) throws IOException {
-        if (!jar.setReadOnly()) throw new IOException("插件必须只读");
-        if (!dex.isDirectory() && !dex.mkdirs() && !dex.isDirectory()) throw new IOException("无法创建 DEX 目录");
+        if (!jar.isFile()) throw new IOException("插件文件已丢失，请重新下载插件");
+        if (!jar.setReadOnly()) throw new IOException("无法将插件文件设为只读，请检查文件权限");
+        if (!dex.isDirectory() && !dex.mkdirs() && !dex.isDirectory())
+            throw new IOException("无法创建插件缓存目录，请检查应用存储是否可写");
         return new DexClassLoader(jar.getAbsolutePath(), dex.getAbsolutePath(), null,
                 ChannelPlugin.class.getClassLoader());
     }

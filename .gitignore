@@ -40,6 +40,8 @@ scripts/*
 !/tests/guangdian-legacy-hls.test.py
 !/tests/ijk-stream-metrics.test.py
 !/tests/broadcast-refill.test.py
+!/tests/plugin-release-update.test.py
+!/tests/jar-plugin-error.test.py
 !/tests/lite-worker-budget.test.py
 !/tests/lite-fetch-streams.test.py
 !/tests/lite-media-reactivity.test.js
@@ -340,6 +342,7 @@ tools/
 !/tests/system-source-fallback.test.py
 !/tests/legacy-system-first-frame.test.py
 !/tests/startup-pipeline.test.py
+!/tests/boot-start.test.py
 !/tests/legacy-menu-overlay.test.py
 
 # Local browser evaluation output, not source files.

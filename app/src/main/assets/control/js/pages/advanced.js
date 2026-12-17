@@ -54,15 +54,42 @@ function saveReverse() {
     toast("设置已保存");
   });
 }
+var bootStateAfter = -1;
 function saveAutoStart() {
   var input = document.getElementById("autoStart");
-  api("/api/settings", { autoStart: input.checked }, function (error) {
-    if (error) {
-      input.checked = !input.checked;
-      toast(error.message, true);
-      return;
-    }
-    toast(input.checked ? "已开启开机自启动" : "已关闭开机自启动");
+  if (input.disabled || !state || !state.settings) return;
+  var enabled = input.checked;
+  input.disabled = true;
+  api("/api/settings", { autoStart: enabled }, function (error) {
+    bootStateAfter = stateRequestSequence;
+    input.disabled = false;
+    input.checked = error ? !enabled : enabled;
+    state.settings.autoStart = input.checked;
+    renderAutoStartDelay(state.settings);
+    toast(error ? error.message : enabled ? "已开启开机自启动" : "已关闭开机自启动", !!error);
+    refresh();
+  });
+}
+function renderAutoStartDelay(settings) {
+  var delay = document.getElementById("autoStartDelaySeconds");
+  if (!delay) return;
+  var visible = settings.autoStart && typeof settings.autoStartDelaySeconds === "number";
+  document.getElementById("autoStartDelayRow").style.display = visible ? "" : "none";
+  if (visible && !delay.disabled) delay.value = String(settings.autoStartDelaySeconds);
+}
+function saveAutoStartDelay() {
+  var input = document.getElementById("autoStartDelaySeconds"), value = Number(input.value);
+  if (input.disabled || !state || !state.settings || !state.settings.autoStart ||
+      typeof state.settings.autoStartDelaySeconds !== "number") return;
+  var previous = state.settings.autoStartDelaySeconds;
+  input.disabled = true;
+  api("/api/settings", { autoStartDelaySeconds: value }, function (error) {
+    bootStateAfter = stateRequestSequence;
+    input.disabled = false;
+    state.settings.autoStartDelaySeconds = error ? previous : value;
+    renderAutoStartDelay(state.settings);
+    toast(error ? error.message : "启动延时已保存，下次开机生效", !!error);
+    refresh();
   });
 }
 var backgroundSaving=false;
@@ -175,7 +202,11 @@ function renderPageState() {
   renderGithubProxyFields();
   document.getElementById("dnsMode").value = s.dnsMode || "system";
   document.getElementById("reverse").checked = s.reverseKeys === true;
-  document.getElementById("autoStart").checked = s.autoStart === true;
+  var boot = document.getElementById("autoStart");
+  if (!boot.disabled && stateRequestSequence > bootStateAfter) {
+    boot.checked = s.autoStart === true;
+    renderAutoStartDelay(s);
+  }
   if(!backgroundSaving){document.getElementById("backgroundPlayback").checked=s.backgroundPlayback!==false;document.getElementById("backgroundPlayback").disabled=false;}
   document.getElementById("decoder").value = s.decodeMode || "auto";
   document.getElementById("hdrMode").value = s.hdrMode === "hardware_sdr" ? "mapping" : s.hdrMode === "passthrough" ? "hardware" : s.hdrMode || "hardware";

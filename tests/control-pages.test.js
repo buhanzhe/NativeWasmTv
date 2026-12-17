@@ -2052,6 +2052,29 @@ test('a state poll started before group password save cannot overwrite its confi
 });
 
 
+test('boot delay only appears for opted-in supported devices and rolls back failed saves', () => {
+ const b=browser('advanced'),c=b.context,get=id=>c.document.getElementById(id);
+ const delay=get('autoStartDelaySeconds'),row=get('autoStartDelayRow');
+ c.state={settings:{autoStart:true,autoStartDelaySeconds:null}};c.renderPageState();
+ assert.equal(row.style.display,'none');
+ c.state={settings:{autoStart:false,autoStartDelaySeconds:6}};c.renderPageState();
+ assert.equal(row.style.display,'none');
+ get('autoStart').checked=true;c.saveAutoStart();
+ const save=b.requests.at(-1);assert.deepEqual(JSON.parse(save.body),{autoStart:true});
+ save.respond({ok:true});assert.equal(row.style.display,'');assert.equal(delay.value,'6');
+ const stale=b.requests.at(-1);
+ delay.value='3';c.saveAutoStartDelay();const change=b.requests.at(-1);
+ assert.deepEqual(JSON.parse(change.body),{autoStartDelaySeconds:3});
+ assert.equal(delay.disabled,true);c.renderPageState();assert.equal(delay.value,'3');
+ change.respond({ok:true});stale.respond({settings:{autoStart:true,autoStartDelaySeconds:6}});
+ assert.equal(delay.value,'3');
+ b.requests.at(-1).respond({settings:{autoStart:true,autoStartDelaySeconds:3}});
+ delay.value='10';c.saveAutoStartDelay();b.requests.at(-1).respond({message:'failed'},500);
+ assert.equal(delay.value,'3');assert.equal(delay.disabled,false);
+ get('autoStart').checked=false;c.saveAutoStart();b.requests.at(-1).respond({ok:true});
+ assert.equal(row.style.display,'none');
+});
+
 test('fullscreen startup loads, saves independently, resists stale polls and rolls back on failure', () => {
  const b=browser('advanced'),c=b.context,get=id=>c.document.getElementById(id);
  c.state={settings:{fullscreenStartup:false}};c.renderPageState();assert.equal(get('fullscreenStartup').checked,false);assert.equal(get('fullscreenStartup').disabled,false);

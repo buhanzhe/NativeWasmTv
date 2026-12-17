@@ -272,15 +272,23 @@ final class RemoteFileMetadata {
     }
 
     static String md5(File file) throws IOException {
+        return digest(file, "MD5");
+    }
+
+    static String sha256(File file) throws IOException {
+        return digest(file, "SHA-256");
+    }
+
+    private static String digest(File file, String algorithm) throws IOException {
         FileInputStream input = new FileInputStream(file);
         try {
-            MessageDigest digest = MessageDigest.getInstance("MD5");
+            MessageDigest digest = MessageDigest.getInstance(algorithm);
             byte[] buffer = new byte[16 * 1024];
             int count;
             while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
             return hex(digest.digest());
         } catch (NoSuchAlgorithmException impossible) {
-            throw new IOException("设备不支持 MD5", impossible);
+            throw new IOException("设备不支持 " + algorithm, impossible);
         } finally {
             input.close();
         }
