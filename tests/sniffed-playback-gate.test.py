@@ -20,10 +20,15 @@ guard = guard[:guard.index('        Channel channel = currentChannel();')] + '  
 guard = method('void startSniffedResource(SniffedResource resource)')+'\n'+guard
 callback = method('void probeSniffedResource(')
 hls = method('static boolean isHttpHlsSource(')
+resolver = (root/'app/src/main/java/xiao/bu/tv/HttpStreamResolver.java').read_text(encoding='utf8')
+explicit_hls = resolver[resolver.index('    static boolean isExplicitHlsUrl('):resolver.index('    static boolean shouldResolve(')]
 recovery = method('boolean returnFromFailedSniffedPlayback(')
 
 harness = r'''import java.util.*;
+import java.net.URI;
+import java.net.URISyntaxException;
 class SniffedGateCheck {
+static class HttpStreamResolver { EXPLICIT_URL_CHECK }
 static final String TAG="test";
 static class Result {String status="unavailable",error="";}
 static class SniffedResource {
@@ -63,6 +68,8 @@ SniffedResource prepare(){SniffedResource r=new SniffedResource();sniffedResourc
 static Result result(String status,String error){Result r=new Result();r.status=status;r.error=error;return r;}
 static void check(boolean value,String message){if(!value)throw new AssertionError(message);}
 public static void main(String[] args){
+ check(isHttpHlsSource("https://cdn.test/m3u8/69384?auth_key=test"),"signed playlist route missed");
+ check(!isHttpHlsSource("https://cdn.test/m3u8/69384.ts"),"segment treated as a playlist");
  Toast.text="";
  SniffedGateCheck auto=new SniffedGateCheck();SniffedResource failed=auto.prepare();auto.startSniffedResource(failed,true);
  auto.sniffedMediaProbe.callback.complete(result("unavailable","资源连接或格式解析失败"));
@@ -95,7 +102,7 @@ public static void main(String[] args){
  check(s.opened==0&&s.webSourceView.fullscreen==1&&s.webOriginalFallbackRequestId==s.playRequestId&&Toast.text.contains("HTTP 403"),"403 lost reason or opened player");
  System.out.println("PASS failed/pending/ready resources, HTTP reasons, stale channel/tab, hidden page, teardown and replaced selection");
 }
-}'''.replace('GUARD', guard).replace('CALLBACK', callback).replace('HLS', hls).replace('RECOVERY',recovery)
+}'''.replace('GUARD', guard).replace('CALLBACK', callback).replace('HLS', hls).replace('RECOVERY',recovery).replace('EXPLICIT_URL_CHECK',explicit_hls)
 jdk = Path(os.environ.get('JAVA_HOME','C:/Users/Administrator/.jdks/corretto-1.8.0_492'))/'bin'
 with tempfile.TemporaryDirectory(prefix='ntv-sniffed-gate-') as directory:
     file = Path(directory)/'SniffedGateCheck.java'

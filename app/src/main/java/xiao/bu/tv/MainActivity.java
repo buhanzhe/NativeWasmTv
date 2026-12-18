@@ -874,6 +874,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private Channel legacyHlsCompatibilityChannel;
     private String systemCodecFallbackUrl;
     private boolean legacyPlayerReleasePending;
+    private boolean legacyPlayerReleaseTimedOut;
     private int legacyPlayerReleaseGeneration;
     private Runnable pendingChannelSetupAfterRelease;
     private MultimediaReceiver multimedia;
@@ -2144,6 +2145,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
             videoView.setFrameCovered(concealedVideoRequestId >= 0 && retainedVideoFrame != videoView);
         }
         DirectVideoView retired = standbyVideoView;
+        // The swipe owns this output until it detaches it below, even on a slow tune.
+        if (retainedVideoFrame == retired) retireRetainedChannelOutput();
         standbyVideoView = null;
         retiringVideoView = null;
         retired.animate().cancel();
@@ -7873,7 +7876,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         };
         if (legacyPlayerReleasePending) {
             pendingChannelSetupAfterRelease = setup;
-            updateLoadingStatus("等待上一频道播放器退出");
+            showLegacyReleaseWait();
         } else {
             setup.run();
         }
@@ -9878,7 +9881,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     private void afterPlayerRelease(final int request,final Runnable action) {
         new Runnable(){public void run(){
             if(request!=playRequestId||isFinishing())return;
-            if(legacyPlayerReleasePending){pendingChannelSetupAfterRelease=this;return;}
+            if(legacyPlayerReleasePending){pendingChannelSetupAfterRelease=this;showLegacyReleaseWait();return;}
             if(playerReleaseComplete.getCount()!=0){channelBar.postDelayed(this,16L);return;}
             action.run();
         }}.run();
@@ -9997,7 +10000,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         directHttpMediaUrl = directHttpMedia ? streamUrl : null;
         if (legacyPlayerReleasePending) {
             queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
-            updateLoadingStatus("等待系统解码器释放");
+            showLegacyReleaseWait();
             return;
         }
         int systemMode = systemPlayerMode(channel, streamUrl, forceSoftwareDecode);
@@ -10173,7 +10176,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         releasePlayer(true);
         if (legacyPlayerReleasePending) {
             queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
-            updateLoadingStatus("等待系统解码器释放");
+            showLegacyReleaseWait();
             return;
         }
         if (needsVideoSurface && Build.VERSION.SDK_INT <= 15 && legacyIjkSurface != null
@@ -10656,7 +10659,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         releasePlayer(true);
         if (legacyPlayerReleasePending) {
             queuePendingPlayer(channel, streamUrl, forceSoftwareDecode);
-            updateLoadingStatus("等待系统解码器释放");
+            showLegacyReleaseWait();
             return;
         }
         if (proxy != null) proxy.beginPlaybackAttempt();
@@ -15633,6 +15636,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                             + " " + (releasingProxy == null ? "no-proxy" : releasingProxy.releaseWorkSummary()));
                 }, 1500L);
                 legacyPlayerReleasePending = true;
+                legacyPlayerReleaseTimedOut = false;
                 final int releaseGeneration = ++legacyPlayerReleaseGeneration;
                 LEGACY_PLAYER_RELEASE_WORKER.execute(new Runnable() {
                     @Override public void run() {
@@ -15641,6 +15645,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                             @Override public void run() {
                                 if (releaseGeneration != legacyPlayerReleaseGeneration) return;
                                 legacyPlayerReleasePending = false;
+                                legacyPlayerReleaseTimedOut = false;
                                 if (isFinishing()) return;
                                 Runnable setup = pendingChannelSetupAfterRelease;
                                 if (setup != null) {
@@ -15653,20 +15658,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                         });
                     }
                 });
-                channelBar.postDelayed(new Runnable() {
-                    @Override public void run() {
-                        if (!legacyPlayerReleasePending
-                                || releaseGeneration != legacyPlayerReleaseGeneration) return;
-                        // Starting another decoder before this release completes can
-                        // exhaust the device's video buffers and freeze Android 4.0.
-                        AppLog.w(TAG, "Legacy system player release still pending after 8s");
-                        if ((pendingChannelSetupAfterRelease != null
-                                || pendingPlayerChannel != null) && !isFinishing()) {
-                            hideLoading();
-                            showChannelBar(currentChannel().name, DECODER_RELEASE_TIMEOUT);
-                        }
-                    }
-                }, 8000L);
+                channelBar.postDelayed(() -> onLegacyReleaseTimeout(releaseGeneration), 8000L);
             } else if (Build.VERSION.SDK_INT <= 15) {
                 LEGACY_PLAYER_RELEASE_WORKER.execute(release);
             } else PLAYER_RELEASE_WORKER.execute(release);
@@ -15675,6 +15667,30 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         }
         activePlayerChannel = null;
         activePlayerStreamUrl = null;
+    }
+
+    private void onLegacyReleaseTimeout(int generation) {
+        if (!legacyPlayerReleasePending || generation != legacyPlayerReleaseGeneration || isFinishing()) return;
+        legacyPlayerReleaseTimedOut = true;
+        AppLog.w(TAG, "Legacy system player release still pending after 8s");
+        if (pendingChannelSetupAfterRelease != null || pendingPlayerChannel != null) showLegacyReleaseWait();
+    }
+
+    private void showLegacyReleaseWait() {
+        if (!legacyPlayerReleaseTimedOut) {
+            updateLoadingStatus("等待系统解码器释放");
+            return;
+        }
+        // The vendor codec can outlive the 8s watchdog. Keep the release gate
+        // closed and fail later selections too, without queuing another decoder.
+        pendingChannelSetupAfterRelease = null;
+        clearPendingPlayer();
+        cancelCustomSourceTimeout();
+        abortChannelSwitchAnimation();
+        hideLoading();
+        String message = "系统解码器释放超时，请稍后重试。若仍无法播放，请重启设备";
+        recordLoadError(message);
+        showPlaybackNotice(message);
     }
 
     private boolean hasActivePlayer() {
@@ -18210,8 +18226,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 channelSwitchEntering = true;
                 if (ownsChannelPresentation(channelSwitchRequestId) && !videoRenderingStarted
                         && !audioOnlyPlayback && videoView.getVisibility() == View.VISIBLE
-                        && retainedVideoFrame != videoView
                         && (webSourceView == null || !webSourceView.isPageVisible())) {
+                    // A reused output may show the old frame on exit, never on re-entry.
+                    if (retainedVideoFrame == videoView) retireRetainedChannelOutput();
                     videoView.setFrameCovered(true);
                     concealedVideoRequestId = playRequestId;
                 }
@@ -18226,7 +18243,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     };
 
     private void beginChannelSwipe(float x, float y) {
-        if (videoRenderingStarted && !audioOnlyPlayback && !webSourceView.isPageVisible()) {
+        // Only a horizontal source change keeps the live frame stationary.
+        // A channel swipe must continue from the finger's last translation.
+        if (y == 0f && videoRenderingStarted && !audioOnlyPlayback && !webSourceView.isPageVisible()) {
             resetPlaybackLayerImmediately();
             return;
         }
@@ -18239,11 +18258,18 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
         channelSwitchDirectionY = y;
         channelSwitchRequestId = -1;
         if (beginPhoneSurfaceSwipe(x,y)) return;
-        animatePlaybackLayers(x * root.getWidth(), y * root.getHeight(),
-                160L, GESTURE_SWITCH_EASING);
+        // On older phones, synchronous player teardown can consume the entire
+        // exit animation. Start its clock after this input callback, not the tune.
+        if (Build.VERSION.SDK_INT < 24 && y != 0f) channelBar.post(startChannelSwipeExit);
+        else startChannelSwipeExit.run();
+    }
+
+    private final Runnable startChannelSwipeExit = () -> {
+        animatePlaybackLayers(channelSwitchDirectionX * root.getWidth(),
+                channelSwitchDirectionY * root.getHeight(), 160L, GESTURE_SWITCH_EASING);
         channelBar.removeCallbacks(advanceChannelSwipe);
         channelBar.postDelayed(advanceChannelSwipe, 170L);
-    }
+    };
 
     private boolean isWaitingForIncomingFrame(int requestId) {
         return concealedVideoRequestId == requestId || channelSwitchAnimating
@@ -18275,6 +18301,9 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
     }
 
     private void stageLegacyChannelOutput() {
+        // A gesture already slides the old picture out. Creating a stationary
+        // Surface under it can stall the exit animation on KitKat.
+        if (channelSwitchAnimating) return;
         final DirectVideoView outgoing = retainedVideoFrame;
         if (Build.VERSION.SDK_INT < 19 || Build.VERSION.SDK_INT >= 24 || outgoing == null
                 || outgoing != videoView || outgoing.isTextureOutput() || retiringVideoView != null
@@ -18374,6 +18403,7 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 || (channelSwitchDirectionY == 0f && channelSwitchDirectionX == 0f)) {
             return;
         }
+        channelBar.removeCallbacks(startChannelSwipeExit);
         channelBar.removeCallbacks(advanceChannelSwipe);
         finishPhoneSurfaceSwipe();
         channelSwitchEntering = false;

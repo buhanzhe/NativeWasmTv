@@ -5,6 +5,8 @@ root=Path(__file__).resolve().parents[1]
 s=(root/'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text(encoding='utf-8')
 a=s.index('    private void prepareIjkPlayerAfterRelease(');b=s.index('    private boolean isDirectThirdPartyRecordingSource',a)
 methods=s[a:b]
+a=s.index('    private void onLegacyReleaseTimeout(');b=s.index('    private boolean hasActivePlayer()',a)
+methods+=s[a:b]
 a=s.index('    private boolean checkLegacySoftwareVideo(');b=s.index('    @SuppressLint',a)
 methods+=s[a:b]
 java=r'''import java.io.IOException;import java.util.*;import java.util.concurrent.*;
@@ -56,9 +58,30 @@ class ReleaseGateCheck {
  CountDownLatch playerReleaseComplete=new CountDownLatch(1);Runnable pendingIjkPrepareAfterRelease,pendingSystemPrepareAfterRelease;
  int recoveries;boolean isFinishing(){return finishing;}void recoverStalledPlayback(int id,IjkMediaPlayer p,String reason){recoveries++;}
  int watchdogs;void armPlayerStartupWatchdog(IjkMediaPlayer p,int id){watchdogs++;}
+ boolean legacyPlayerReleasePending,legacyPlayerReleaseTimedOut;
+ int legacyPlayerReleaseGeneration,waits,errors;
+ Runnable pendingChannelSetupAfterRelease;
+ Channel pendingPlayerChannel;
+ void updateLoadingStatus(String message){waits++;}
+ void clearPendingPlayer(){pendingPlayerChannel=null;}
+ void cancelCustomSourceTimeout(){}void abortChannelSwitchAnimation(){}
+ void recordLoadError(String message){errors++;}
  METHODS
  static void check(boolean b){if(!b)throw new AssertionError();}
  public static void main(String[] args){
+  ReleaseGateCheck blocked=new ReleaseGateCheck();
+  blocked.legacyPlayerReleaseGeneration=4;blocked.legacyPlayerReleasePending=true;
+  blocked.pendingChannelSetupAfterRelease=()->{throw new AssertionError("Expired setup ran");};
+  blocked.showLegacyReleaseWait();blocked.onLegacyReleaseTimeout(3);
+  check(blocked.waits==1&&blocked.errors==0&&blocked.pendingChannelSetupAfterRelease!=null);
+  blocked.onLegacyReleaseTimeout(4);
+  check(blocked.legacyPlayerReleasePending&&blocked.pendingChannelSetupAfterRelease==null&&blocked.errors==1);
+  blocked.pendingPlayerChannel=new Channel();blocked.showLegacyReleaseWait();
+  check(blocked.pendingPlayerChannel==null&&blocked.waits==1&&blocked.errors==2&&blocked.playbackNotice.contains("重启设备"));
+  blocked=new ReleaseGateCheck();blocked.legacyPlayerReleasePending=true;blocked.onLegacyReleaseTimeout(0);
+  check(blocked.errors==0&&blocked.legacyPlayerReleaseTimedOut);
+  blocked.pendingPlayerChannel=new Channel();blocked.showLegacyReleaseWait();check(blocked.errors==1);
+  blocked=new ReleaseGateCheck();blocked.onLegacyReleaseTimeout(0);check(!blocked.legacyPlayerReleaseTimedOut);
   ReleaseGateCheck a=new ReleaseGateCheck();a.player=new IjkMediaPlayer();
   a.prepareIjkPlayerAfterRelease(a.player,1);check(a.player.prepares==0&&a.watchdogs==0&&a.channelBar.timers.size()==1);
   a.playerReleaseComplete.countDown();a.resumeIjkPreparationAfterRelease(a.playerReleaseComplete);

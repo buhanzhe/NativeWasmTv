@@ -12,7 +12,7 @@ def method(start, end):
 
 methods = method('    private void switchBrowsingChannel(', '    private void cancelPendingChannelListSelection(')
 methods += method('    private void finishPhoneSurfaceSwipe()', '    boolean isTelevisionDevice()')
-methods += method('    private boolean isWaitingForIncomingFrame(', '    private void animateSourceSwitch(')
+methods += method('    private final Runnable advanceChannelSwipe =', '    private void animateSourceSwitch(')
 methods += method('    private int profileSwitchIntent;', '    private void startChannelAfterProfile(')
 
 observer = '''package android.view;
@@ -84,7 +84,7 @@ class FrameHandoffCheck {
  }
  static class Root {
   android.view.ViewTreeObserver observer=new android.view.ViewTreeObserver();List<Runnable> posts=new ArrayList<>(),timeouts=new ArrayList<>();
-  int getWidth(){return 1280;}void invalidate(){}android.view.ViewTreeObserver getViewTreeObserver(){return observer;}
+  int getWidth(){return 1280;}int getHeight(){return 720;}void invalidate(){}android.view.ViewTreeObserver getViewTreeObserver(){return observer;}
   boolean isShown(){return true;}
   void post(Runnable run){posts.add(run);}
   void postOnAnimation(Runnable run){if(Build.VERSION.SDK_INT<16)throw new AssertionError("No animation callbacks on ICS");post(run);}
@@ -98,7 +98,13 @@ class FrameHandoffCheck {
   static int wrapIndex(Channel[] channels,int i){return (i+channels.length)%channels.length;}
  }
  static class BrowseCursor {int selected;String selectedKey;}
- static class Ui {void removeCallbacks(Runnable r){}}
+ static class Ui {
+  Runnable pending;
+  void removeCallbacks(Runnable r){if(pending==r)pending=null;}
+  void post(Runnable r){pending=r;}
+  void postDelayed(Runnable r,long delay){pending=r;}
+  void advance(){Runnable r=pending;pending=null;r.run();}
+ }
  Root root=new Root();Ui channelBar=new Ui();ChannelCatalog.Group group=new ChannelCatalog.Group();
  DirectVideoView videoView=new DirectVideoView(),standbyVideoView,retiringVideoView,retainedVideoFrame;
  Channel quickChannel;
@@ -108,7 +114,14 @@ class FrameHandoffCheck {
  int pendingCjsChannelIndex=2,begins;
  float channelSwitchDirectionX,channelSwitchDirectionY;
  String remoteCatalogUrl="";int switches;
- Map<String,BrowseCursor> channelCursors=new HashMap<>();Runnable pendingChannelListSelection,advanceChannelSwipe=()->{};
+ Map<String,BrowseCursor> channelCursors=new HashMap<>();Runnable pendingChannelListSelection,finishGestureRebound=()->{};
+ static class AppLog {static void i(String tag,String message){}}
+ static final String TAG="test";static final Object GESTURE_SWITCH_EASING=new Object();
+ boolean gestureReboundAnimating;
+ boolean beginPhoneSurfaceSwipe(float x,float y){return false;}
+ float fromY,toY;
+ void setPlaybackLayerTranslation(float x,float y){videoView.x=x;videoView.y=y;}
+ void animatePlaybackLayers(float x,float y,long duration,Object easing){fromY=videoView.y;toY=y;}
  android.view.ViewTreeObserver.OnPreDrawListener channelListSelectionDraw;
  void cancelPendingChannelListSelection(){pendingChannelListSelection=null;}
  ChannelCatalog.Group currentGroup(){return group;}
@@ -166,10 +179,34 @@ class FrameHandoffCheck {
   a.root.draw();check(a.switches==1&&a.currentChannelIndex==2&&a.videoView.covered,"Latest selection exposed outgoing output");
   a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId-1);check(a.videoView.covered,"Stale first frame unmasked latest request");
   a.revealIncomingChannel(a.playRequestId);check(!a.videoView.covered,"Latest first frame not revealed");
+  for(int direction:new int[]{-1,1}){
+   a=new FrameHandoffCheck();a.webSourceView=new WebSource();a.videoRenderingStarted=true;
+   a.videoView.y=direction*180;a.beginChannelSwipe(0,direction);
+   check(a.channelSwitchAnimating&&a.videoView.y==direction*180&&a.channelBar.pending==a.startChannelSwipeExit,
+     "Releasing a live channel swipe snapped the dragged video back to center");
+   a.channelSwitchRequestId=++a.playRequestId;a.concealIncomingChannel(a.playRequestId,false);
+   DirectVideoView dragged=a.videoView;a.stageLegacyChannelOutput();
+   check(a.videoView==dragged&&!dragged.covered,"Legacy swipe replaced or hid the output during its exit");
+   a.videoRenderingStarted=false;a.channelBar.advance();
+   check(a.fromY==direction*180&&a.toY==direction*720,"Legacy exit lost the finger position or direction");
+   a.channelBar.advance();
+   check(a.fromY==-direction*720&&a.toY==0&&a.videoView.covered,
+     "Old picture re-entered from the opposite edge before the first new frame");
+   a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId);
+   check(!a.videoView.covered&&a.channelSwitchAnimating,"First frame interrupted the incoming animation");
+   a.channelBar.advance();
+   check(!a.channelSwitchAnimating&&a.videoView.y==0&&!a.videoView.released,"Swipe did not finish cleanly");
+  }
+  a=new FrameHandoffCheck();a.webSourceView=new WebSource();a.videoRenderingStarted=true;
+  a.beginChannelSwipe(0,-1);a.abortChannelSwitchAnimation();
+  check(a.channelBar.pending==null,"Cancelled swipe left a queued exit animation");
+  a.videoView.x=-300;a.beginChannelSwipe(-1,0);
+  check(!a.channelSwitchAnimating&&a.videoView.x==0,"Horizontal live source change lost its stationary frame");
   a=new FrameHandoffCheck();DirectVideoView outgoing=a.videoView,incoming=new DirectVideoView();
   a.videoView=incoming;a.standbyVideoView=outgoing;a.retiringVideoView=outgoing;
   a.channelSwitchAnimating=true;a.channelSwitchEntering=true;a.channelSwitchDirectionY=-1;a.channelSwitchRequestId=10;
-  incoming.covered=true;incoming.y=50;a.abortChannelSwitchAnimation();
+  a.retainedVideoFrame=outgoing;incoming.covered=true;incoming.y=50;a.abortChannelSwitchAnimation();
+  check(a.retainedVideoFrame==null,"Completed phone swipe retained a detached output");
   check(a.videoView==incoming&&outgoing.covered&&outgoing.released&&outgoing.detached&&a.standbyVideoView==null,"Retired output remained active");
   check(!incoming.released&&!incoming.detached,"Retirement destroyed incoming output");
   a=new FrameHandoffCheck();outgoing=a.videoView;incoming=new DirectVideoView();
