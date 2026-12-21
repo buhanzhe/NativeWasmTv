@@ -2,7 +2,7 @@
 
 面向 Android 电视、电视盒子、平板和手机的横屏直播播放器，支持 Android 4.0 及以上系统。
 
-[English](README.en.md) · [GitHub 下载](https://github.com/buhanzhe/NativeWasmTv/releases) · [夸克网盘](https://pan.quark.cn/s/a0395f56abae)
+[English](README.en.md) · [GitHub 下载](https://github.com/buhanzhe/NativeWasmTv/releases) 
 
 ## 功能
 
