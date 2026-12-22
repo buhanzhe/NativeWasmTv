@@ -73,7 +73,9 @@ final class TvbusBroker implements Closeable {
                 upstream.setFixedLengthStreamingMode(body.length);
                 try (OutputStream out = upstream.getOutputStream()) { out.write(body); }
                 int status = upstream.getResponseCode();
-                if(status>=400)failure="上游 broker 返回 HTTP " + status;
+                if (status == 401 || status == 403) failure = "频道服务器拒绝访问（HTTP " + status + "）";
+                else if (status >= 400) failure = "频道服务器返回 HTTP " + status;
+                else if (status >= 200 && status < 300) failure = "";
                 xiao.bu.tv.AppLog.i("TvbusPlugin", "Broker upstream HTTP " + status);
                 InputStream response = status >= 400 ? upstream.getErrorStream() : upstream.getInputStream();
                 byte[] bytes = response == null ? new byte[0] : read(response);
@@ -81,7 +83,10 @@ final class TvbusBroker implements Closeable {
             } finally { upstream.disconnect(); connections.remove(upstream); }
         } catch (IOException error) {
             if(!server.isClosed()) {
-                failure=error instanceof UnknownHostException?"上游 broker 域名无法解析":error instanceof java.net.SocketTimeoutException?"上游 broker 连接超时":error instanceof javax.net.ssl.SSLException?"上游 broker TLS 连接失败":"上游 broker 连接失败";
+                failure = error instanceof UnknownHostException ? "频道服务器域名无法解析"
+                        : error instanceof SocketTimeoutException ? "频道服务器连接超时"
+                        : error instanceof javax.net.ssl.SSLException ? "频道服务器 TLS 连接失败"
+                        : "频道服务器连接失败";
                 xiao.bu.tv.AppLog.w("TvbusPlugin", "Broker relay failed: " + error.getClass().getSimpleName());
             }
             try { reply(socket.getOutputStream(), 502, new byte[0], "text/plain", null); } catch (IOException closed) { }

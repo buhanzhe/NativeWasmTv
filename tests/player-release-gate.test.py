@@ -25,6 +25,7 @@ class ReleaseGateCheck {
  }
  @SuppressWarnings("unchecked") static <E extends Throwable> void nativeThrow(Throwable error) throws E {throw (E)error;}
  static class SurfaceHolder {}
+ Object legacyVideoSurface;boolean legacySurfaceIsIjk;
  static class VideoView {SurfaceHolder getVideoSurfaceHolder(){return null;}Object getVideoSurface(){return null;}}
  VideoView videoView=new VideoView();String lastSystemPlaybackError="";void releasePlayer(boolean keep){player=null;}void hideLoading(){}String playbackNotice="";void showPlaybackNotice(String message){playbackNotice=message;}static class Channel {String name="";}Channel currentChannel(){return new Channel();}
  static class android {static class media {static class MediaPlayer {static final int MEDIA_ERROR_UNKNOWN=1;}}}
@@ -50,6 +51,7 @@ class ReleaseGateCheck {
  boolean memoryLow,videoRenderingStarted=true,windowContentActive=true,buffering;
  float playbackSpeed=1f;
  long legacySlowDecodeSince,legacyFrameSampleAt,legacyFrameCount;
+ int videoWidth=640,videoHeight=360;
  boolean isLegacySoftwareVideo(){return Build.VERSION.SDK_INT<=15&&!(player instanceof AndroidMediaPlayer);}
  boolean decodeMemoryLow(){return memoryLow;}
  void stopForDecodeLimit(String reason){stopped=reason;player=null;}
@@ -145,6 +147,30 @@ class ReleaseGateCheck {
   // A frozen frame count overrides a stale native FPS sample.
   for(int second=30;second<=34;second++)check(!a.checkLegacySoftwareVideo(old,second*1000L,12f));
   check(a.checkLegacySoftwareVideo(old,35000L,12f)&&a.player==null&&LEGACY_SOFTWARE_SLOW.equals(a.stopped));
+  // Low-end devices may show fewer than half the source frames after buffering.
+  for(int width:new int[]{640,960}){
+   a=new ReleaseGateCheck();old=new IjkMediaPlayer();a.player=old;
+   a.videoWidth=width;a.videoHeight=width*9/16;old.sourceFps=25f;
+   for(int second=1;second<=30;second++){
+    old.frames+=second%2==0?9:12;
+    check(!a.checkLegacySoftwareVideo(old,second*1000L,0f));
+   }
+   // Don't include a long UI gap or buffering in the slow decode window.
+   for(int second=31;second<=35;second++)check(!a.checkLegacySoftwareVideo(old,second*1000L,25f));
+   check(!a.checkLegacySoftwareVideo(old,43000L,25f));
+   a.buffering=true;check(!a.checkLegacySoftwareVideo(old,44000L,0f));
+   a.buffering=false;
+   for(int second=45;second<=57;second++){
+    old.frames+=2;check(!a.checkLegacySoftwareVideo(old,second*1000L,25f));
+   }
+   old.frames+=2;check(a.checkLegacySoftwareVideo(old,58000L,25f));
+  }
+  a=new ReleaseGateCheck();old=new IjkMediaPlayer();a.player=old;
+  a.videoWidth=1280;a.videoHeight=720;
+  for(int second=1;second<=6;second++){
+   old.frames+=10;check(!a.checkLegacySoftwareVideo(old,second*1000L,24f));
+  }
+  old.frames+=10;check(a.checkLegacySoftwareVideo(old,7000L,24f));
   System.out.println("PASS release races, native errors, ICS release timeout, low-memory exit and sustained video stall");
  }
 }'''.replace('METHODS',methods)

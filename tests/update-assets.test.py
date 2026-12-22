@@ -8,17 +8,46 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 source = (root / 'app/src/main/java/xiao/bu/tv/AutoUpdater.java').read_text('utf-8')
-method = source[source.index('    static String validatedApkFilename('):source.index('    private static boolean isArm32Build()')]
+method = source[source.index('    private UpdateInfo parseUpdateInfo('):source.index('    private static boolean is64BitBuild()')]
+method += source[source.index('    private String validatedGithubUrl('):source.index('    private static String readUtf8(')]
+method += source[source.index('    private static final class UpdateInfo {'):source.rfind('}')]
 check = '''package xiao.bu.tv;
-import java.io.*; import java.net.*; import org.json.JSONException;
+import java.io.*; import java.net.*; import java.util.Locale; import org.json.JSONException;
 class AssetCheck {
+ static class BuildConfig {
+  static final int VERSION_CODE=12;
+  static String FLAVOR="ntvFull",UPDATE_APK_URL_FIELD="apkFullUrl",UPDATE_SHA256_FIELD="sha256Full",UPDATE_APK_ASSET="ntv_full.apk";
+ }
+ static class Build { static class VERSION {static final int SDK_INT=25;} static String[] SUPPORTED_64_BIT_ABIS={"arm64-v8a"}; }
+ static class JSONObject extends java.util.HashMap<String,String>{
+  int version;JSONObject(int code){version=code;}
+  int getInt(String key){return version;}
+  String getString(String key){return "1.8.3";}
+  String optString(String key,String fallback){return containsKey(key)?get(key):fallback;}
+ }
 METHOD
+ static void requireAsset(JSONObject data,boolean lite)throws Exception{
+  try {new AssetCheck().parseUpdateInfo(data,lite);throw new AssertionError("Incomplete update accepted");}
+  catch(JSONException expected){}
+ }
  static void verify(String file,String expected,String display,boolean valid)throws Exception {
   try {String actual=validatedApkFilename("https://github.com/a/b/releases/latest/download/"+file,expected,display);
    if(!valid||!actual.equals(URLDecoder.decode(file,"UTF-8")))throw new AssertionError(file);
   }catch(JSONException e){if(valid)throw new AssertionError(file,e);}
  }
  public static void main(String[] args)throws Exception {
+  AssetCheck updater=new AssetCheck();
+  for(int version:new int[]{6,12})
+   if(updater.parseUpdateInfo(new JSONObject(version),false).versionCode!=version)throw new AssertionError();
+  JSONObject newer=new JSONObject(13);requireAsset(newer,false);
+  newer.put("apkFullUrl","https://github.com/example/releases/download/13/ntv_full.apk");
+  requireAsset(newer,false);
+  newer.put("sha256Full",String.format("%064d",1));
+  if(updater.parseUpdateInfo(newer,false).apkUrl.isEmpty())throw new AssertionError();
+  BuildConfig.FLAVOR="arm32";requireAsset(new JSONObject(12),true);
+  JSONObject same=new JSONObject(12);same.put("apk64Url","https://github.com/example/releases/download/12/nTv64.apk");
+  same.put("sha25664",String.format("%064d",2));
+  if(!updater.parseUpdateInfo(same,true).architectureUpgrade)throw new AssertionError("Lost same-version ABI upgrade");
   if(supportsArm64(null)||supportsArm64(new String[]{"x86_64"})
     ||!supportsArm64(new String[]{"arm64-v8a"}))throw new AssertionError("ARM64 compatibility");
   verify("nTv.apk","nTv.apk","网页电视32位.apk",true);

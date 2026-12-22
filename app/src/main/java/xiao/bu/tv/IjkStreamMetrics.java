@@ -9,6 +9,15 @@ import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 
 /** Optional nTv properties, independent of the bundled upstream Java API. */
 final class IjkStreamMetrics {
+    // Query (-1) or set center suppression on this playback instance only.
+    static int karaoke(IjkMediaPlayer player, int mode) {
+        if (SET_LONG == null) return 0;
+        try {
+            if (mode == 0 || mode == 1 && longProperty(player, 22018, 0L) > 0)
+                SET_LONG.invoke(player, 22018, (long)mode);
+            return (int)longProperty(player, 22018, 0L);
+        } catch (Exception unavailable) { return 0; }
+    }
     static void measureAudio(IjkMediaPlayer player, boolean enabled) {
         if (SET_LONG != null) try { SET_LONG.invoke(player, 22017, enabled ? 1L : 0L); }
         catch (Exception ignored) { }

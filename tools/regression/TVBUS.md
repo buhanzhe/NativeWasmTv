@@ -5,6 +5,26 @@ channel automatically downloads the engine for the current APK's process ABI fro
 [the upstream SDK](https://github.com/binstreamio/tvbus.android). There is no settings page.
 The APK contains only the stable JNI bridge, not the native engine.
 
+## SOP startup regression in 1.8.3
+
+For the public SDK, wait for a successful `onInited` callback before submitting a
+channel. The worker checks for cancellation every 200 ms and times out after 20 s.
+The public SDK uses an available local playback port. Existing explicit ports,
+initialization settings, provider engines and imported bundle defaults take precedence.
+The default cache key stays unchanged across this update.
+
+Run `python tests/tvbus-startup.test.py` for delayed startup, cancellation,
+engine reuse and error propagation. Run `python tests/tvbus-broker.test.py` for
+the relay, including HTTP 403 and recovery after a later successful response.
+
+For a device check, open a plain SOP URL using temporary playback after restarting
+the original app. Verify the order of `onInited` and `Channel started` in the app
+log. Require a confirmed video frame and at least 10 seconds of advancing playback.
+Repeat on a second channel and return to the first. A rejected upstream request
+should identify the channel server and HTTP status on the TV and in
+`/api/media`'s `loadError` field. Verify that switching back to a regular channel
+clears the old error.
+
 ## Current playback and separate JAR (2026-10-26)
 
 ### Additional Hong Kong / Macau list audit

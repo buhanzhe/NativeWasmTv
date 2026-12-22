@@ -33,6 +33,7 @@ class BroadcastRefillCheck {
  static class Build {static class VERSION {static int SDK_INT=19;} static class VERSION_CODES {static final int KITKAT=19;}}
  String liveDelayMode="stable",activePlayerStreamUrl="http://proxy/live.m3u8";
  String rtspTransport=RTSP_TRANSPORT_TCP;
+ int sourceRequestId=16,liveHttpTsRequestId=-1;
  boolean cctv,ysp,proxyStatefulCmgSource,activeEmbeddedYangshipinResolver,realtimeCastSource,remote;
  boolean directHttpMedia,lowResourceDevice,legacySoftwareVideo,radioChannel,customSource=true,hls=true;
  static class IjkMediaPlayer {static final int OPT_CATEGORY_PLAYER=1;Map<String,Integer> options=new HashMap<>();
@@ -64,6 +65,11 @@ class BroadcastRefillCheck {
   check(ts.option("next-high-water-mark-ms")==5000,"Finite playback reserve changed");
   ts.proxy.finite=false;ts.activePlayerStreamUrl="https://cdn.example/movie.mp4?name=live.ts";ts.configure();
   check(ts.option("next-high-water-mark-ms")==5000,"Query string must not change the media buffer policy");
+  ts.activePlayerStreamUrl="http://fixture.test/live/4K";ts.liveHttpTsRequestId=16;ts.configure();
+  check(ts.option("first-high-water-mark-ms")==500&&ts.option("next-high-water-mark-ms")==1000
+    &&ts.option("last-high-water-mark-ms")==5000,"Extensionless live TS must use the same ramp");
+  ts.sourceRequestId++;ts.configure();
+  check(ts.option("next-high-water-mark-ms")==5000,"TS classification leaked across requests");
   // All supported delay modes must recover after a download/decrypt gap,
   // including an automatic upshift followed by a return to level zero.
   for(String mode:new String[]{"low","auto","balanced","stable"})for(int kind=0;kind<3;kind++){

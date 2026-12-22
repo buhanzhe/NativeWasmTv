@@ -1,5 +1,15 @@
 # nTv IJK / Dolby changes
 
+## Web microphone
+
+`apply-ntv-patches.cjs` applies the audio measurement and karaoke overlays last.
+Property 22018 returns 0 for unavailable, 1 for stereo PCM, and 2 when center
+suppression is active. Write 1 to enable or 0 to restore the original sound.
+Each player starts with the effect off. It only processes decoded two-channel
+S16 after gain and before SDL, leaving compressed passthrough alone.
+Run `cc -O2 tests/voice-karaoke.test.c -o /tmp/ntv-voice && /tmp/ntv-voice`
+to check sample bounds, channel subtraction and mono compatibility.
+
 ## Optional channel volume balance
 
 Run `node tools/ijk/apply-audio-balance-patches.cjs` before rebuilding all three

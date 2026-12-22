@@ -24,7 +24,7 @@ public class VodReconnectCheck {
   int getSelectedTrack(int type){return type+10;}
   void seekTo(long p){seek=p;} void pause(){paused=true;}
  }
- IjkMediaPlayer player;
+ IjkMediaPlayer player;boolean prepared=true;
  String directHttpMediaUrl; boolean fail, deferred;
  int[] restartedTracks;
  int androidMp3FallbackRequestId=-1,playRequestId=1;
@@ -69,6 +69,13 @@ public class VodReconnectCheck {
   check(c.player!=old,"Bind to replacement player");
   check(old.seek==-1,"Old player must not receive the new initial seek");
   check(c.player.seek==67321,"VOD must resume beyond minute one");
+  c.prepared=false;
+  c.player=new IjkMediaPlayer(600000,5000){
+   public long getDuration(){throw new AssertionError("Duration queried in Error");}
+   public long getCurrentPosition(){throw new AssertionError("Position queried in Error");}
+  };
+  c.restartPlayerPreservingPosition(new Channel(),"url",false);
+  check(c.player.seek==0,"No seek using an invalid clock");c.prepared=true;
   c.startIjkPlayer(new Channel(),"next-channel",false,false,null,0);
   check(c.player.seek==0,"A later channel must not inherit recovery position");
   c.player=new IjkMediaPlayer(0,70000);

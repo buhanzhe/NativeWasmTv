@@ -7,6 +7,8 @@ source = (root / 'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text(enc
 start = source.index('    private int systemPlayerMode(')
 end = source.index('\n    private boolean fallbackToSystemCodec', start)
 method = source[start:end]
+fallback = source.index('    private boolean shouldRetryLegacyHlsWithIjk(')
+method += source[fallback:source.index('\n    }', fallback)+6]
 dash_start = source.index('    private boolean useLegacyFragmentedHls(')
 dash_end = source.index('\n    private static boolean useAndroidMp3Player(', dash_start)
 method += '\n' + source[dash_start:dash_end]
@@ -19,7 +21,8 @@ java = '''import java.util.Locale;class PlayerEngineCheck {
  String playerEngine="ijk",decodeMode="auto";int androidMp3FallbackRequestId=-1,playRequestId=1;
  int systemCodecFallbackRequestId=-1;String systemCodecFallbackUrl;
  Boolean hardwareVideoDecoderAvailable=true;boolean continuousTsEnabled;Object catchupProgram;
- static class Proxy {boolean finite,initMap;boolean hasHlsInitMap(){return initMap;}String continuousUrl;boolean canStartContinuousTs(String url){return !finite&&url.equals(continuousUrl);}} Proxy proxy=new Proxy();
+ int legacyHlsIjkRetryRequestId=-1;
+ static class Proxy {boolean finite,initMap,forbidden;boolean wasPlaybackForbidden(){return forbidden;}boolean hasHlsInitMap(){return initMap;}String continuousUrl;boolean canStartContinuousTs(String url){return !finite&&url.equals(continuousUrl);}} Proxy proxy=new Proxy();
  boolean isHttpHlsSource(String u){return hls;}
  void availableHardwareDecoderNames(){}
  static class Build {static String CPU_ABI="armeabi-v7a";static class VERSION {static int SDK_INT=16;}static class VERSION_CODES {static final int ICE_CREAM_SANDWICH_MR1=15,JELLY_BEAN=16,KITKAT=19;}}
@@ -50,6 +53,21 @@ java = '''import java.util.Locale;class PlayerEngineCheck {
    a.playerEngine="ijk";eq(a.systemPlayerMode(tv,url,false),0);
   }
   a=new PlayerEngineCheck();a.hls=true;Build.VERSION.SDK_INT=15;eq(a.systemPlayerMode(tv,url,false),1);
+  eq(a.systemPlayerMode(tv,url,true),0); // A pending Surface/release must retain the IJK retry.
+  if(!a.shouldRetryLegacyHlsWithIjk(1,-38,0)||!a.shouldRetryLegacyHlsWithIjk(1,1,-1007)
+     ||a.shouldRetryLegacyHlsWithIjk(1,1,Integer.MIN_VALUE)||a.shouldRetryLegacyHlsWithIjk(1,100,0))
+   throw new AssertionError("ICS fallback error codes");
+  a.legacyHlsIjkRetryRequestId=1;
+  if(a.shouldRetryLegacyHlsWithIjk(1,-38,0))throw new AssertionError("Repeated retry");
+  a.proxy.forbidden=true;
+  if(a.shouldRetryLegacyHlsWithIjk(2,-38,0))throw new AssertionError("HTTP 403");
+  a.proxy.forbidden=false;a.decodeMode="hardware";
+  if(a.shouldRetryLegacyHlsWithIjk(2,-38,0))throw new AssertionError("Explicit hardware");
+  a.decodeMode="auto";a.playerEngine="system";
+  if(a.shouldRetryLegacyHlsWithIjk(2,-38,0))throw new AssertionError("Explicit system");
+  a.playerEngine="ijk";Build.VERSION.SDK_INT=19;
+  if(a.shouldRetryLegacyHlsWithIjk(2,-38,0))throw new AssertionError("KitKat routing");
+  Build.VERSION.SDK_INT=15;
   a.proxy.initMap=true;eq(a.systemPlayerMode(tv,url,false),0);
   a.playerEngine="system";eq(a.systemPlayerMode(tv,url,false),1);a.playerEngine="ijk";a.proxy.initMap=false;
   a.decodeMode="software";eq(a.systemPlayerMode(tv,url,false),0);

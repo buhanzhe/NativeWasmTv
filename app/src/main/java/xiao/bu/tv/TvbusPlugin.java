@@ -49,6 +49,12 @@ final class TvbusPlugin implements Closeable {
             String so = core.optString("so", "").trim();
             origin = so.isEmpty() ? bundle == null ? upstreamUrl() : bundle.origin : TvbusLiveConfig.online(so);
             key = this.core.length() == 0 && bundle == null ? "" : TvbusLiveConfig.hash((bundle == null ? "" : bundle.digest) + TvbusLiveConfig.canonical(this.core));
+            // Keep the same cache key for an already downloaded public SDK.
+            // A provider's own core may require start() before its init callback.
+            if (so.isEmpty() && bundle == null) {
+                if (!this.core.has("waitForInit")) this.core.put("waitForInit", true);
+                if (!this.core.has("dynamicPort") && !this.core.has("playPort")) this.core.put("dynamicPort", true);
+            }
         }
     }
     private SharedPreferences prefs(Profile profile) {
@@ -78,6 +84,7 @@ final class TvbusPlugin implements Closeable {
     }
     void play(String url, CoreProvider provider, Callback callback) {
         final int token = generation.incrementAndGet();
+        final String protocol = url.regionMatches(true, 0, "sop://", 0, 6) ? "SOP" : "TVBus";
         worker.execute(() -> {
             if (closed || token != generation.get()) return;
             try {
@@ -87,60 +94,66 @@ final class TvbusPlugin implements Closeable {
                 File file;
                 try { file = cached(profile); } catch (Exception invalid) { file = null; }
                 if (file == null) {
-                    post(token, () -> callback.status("正在安装 TVBus 兼容插件…"));
+                    post(token, () -> callback.status("正在下载 " + protocol + " 播放组件…"));
                     file = downloadWithRetry(profile);
                 }
                 if (closed || token != generation.get()) return;
                 try { activate(file, profile); }
                 catch (Throwable failure) {
                     AppLog.w(TAG, "Cached engine failed, retry upstream", failure);
-                    post(token, () -> callback.status("TVBus 插件加载失败，正在重新下载…"));
+                    post(token, () -> callback.status(protocol + " 播放组件加载失败，正在重试…"));
                     activate(downloadWithRetry(profile), profile);
                 }
                 if (closed || token != generation.get()) return;
                 final Engine active = engine;
-                active.request = null;
-                if (active.started) active.call("halt");
-                if (active.broker != null) active.broker.close();
-                active.broker = new TvbusBroker(route);
-                final Request request = new Request(token, callback);
-                active.request = request;
-                post(token, () -> callback.status("TVBus 插件已就绪，正在连接频道…"));
-                active.ensureStarted();
+                active.stopChannel();
+                if (!active.started || active.initialized.getCount() != 0)
+                    post(token, () -> callback.status("正在启动 " + protocol + " 播放组件…"));
+                active.ensureStarted(token);
                 if (closed || token != generation.get()) return;
+                active.broker = new TvbusBroker(route);
+                final Request request = new Request(token, callback, protocol);
+                active.request = request;
+                post(token, () -> callback.status("正在连接 " + protocol + " 频道…"));
                 active.call("play", String.class, active.broker.address());
                 AppLog.i(TAG, "Channel started token=" + token + " plugin=" + active.file.getName());
                 main.postDelayed(() -> {
                     if (closed || generation.get() != token) return;
-                    if (!request.completed.get()) {
-                        callback.failed("TVBus 源连接超时，请重试或切换频道");
+                    if (request.completed.compareAndSet(false, true)) {
                         stop();
+                        callback.failed(protocol + " 频道连接超时，请重试或切换线路");
                     }
                 }, 45000);
                 updater.execute(() -> checkInBackground(profile));
             } catch (Throwable error) {
+                if (closed || generation.get() != token) return;
                 AppLog.e(TAG, "TVBus open failed", error);
-                if (engine != null && engine.broker != null) { engine.broker.close(); engine.broker = null; }
-                post(token, () -> callback.failed(error instanceof IOException ? error.getMessage() : "TVBus 插件安装或加载失败，下次打开频道将重试"));
+                if (engine != null) engine.stopChannel();
+                String message = openFailure(protocol, error);
+                post(token, () -> callback.failed(message));
             }
         });
+    }
+    private static String openFailure(String protocol, Throwable error) {
+        if (error instanceof UnknownHostException) return protocol + " 播放组件服务器域名无法解析";
+        if (error instanceof SocketTimeoutException) return protocol + " 播放组件请求超时，请重试";
+        if (error instanceof javax.net.ssl.SSLException) return protocol + " 播放组件 TLS 连接失败";
+        String message = error instanceof IOException ? error.getMessage() : null;
+        if (message == null || message.isEmpty()) return protocol + " 播放组件加载失败，请重试";
+        if (message.startsWith("TVBus ")) return protocol + message.substring("TVBus".length());
+        return message;
     }
     void stop() {
         generation.incrementAndGet();
         main.removeCallbacksAndMessages(null);
-        if (!closed) worker.execute(() -> { if (engine != null) {
-            engine.request = null;
-            try { engine.call("halt"); } catch (Exception ignored) { }
-            if (engine.broker != null) { engine.broker.close(); engine.broker = null; }
-        } });
+        if (!closed) worker.execute(() -> { if (engine != null) engine.stopChannel(); });
     }
     private void activate(File file, Profile profile) throws Exception {
         if (engine != null && engine.file.equals(file) && engine.profile.key.equals(profile.key) && engine.startupError == null
                 && (!engine.started || engine.loop.isAlive())) return;
         if (engine != null) {
-            engine.call("halt"); engine.call("close"); engine.loop.join(5000);
+            engine.stopChannel(); engine.call("close"); engine.loop.join(5000);
             if (engine.authReply != null) engine.authReply.close();
-            if (engine.broker != null) engine.broker.close();
             if (engine.loop.isAlive()) throw new IOException("旧 TVBus 引擎尚未退出");
             engine = null;
         }
@@ -149,15 +162,18 @@ final class TvbusPlugin implements Closeable {
     private static final class Request {
         final int token;
         final Callback callback;
+        final String protocol;
         final java.util.concurrent.atomic.AtomicBoolean completed = new java.util.concurrent.atomic.AtomicBoolean();
-        Request(int token, Callback callback) { this.token = token; this.callback = callback; }
+        Request(int token, Callback callback, String protocol) {
+            this.token = token; this.callback = callback; this.protocol = protocol;
+        }
     }
     private final class Engine {
         final File file;
         final Object core;
         final Thread loop;
         TvbusAuthReply authReply;
-        TvbusBroker broker;
+        volatile TvbusBroker broker;
         final Profile profile;
         volatile Request request;
         volatile boolean started;
@@ -173,7 +189,12 @@ final class TvbusPlugin implements Closeable {
                 public void onInited(String result) {
                     AppLog.i(TAG, "onInited " + result);
                     try {
-                        if (new JSONObject(result).optInt("tvcore", -1) == 0) initialized.countDown();
+                        JSONObject info = new JSONObject(result);
+                        if (!info.has("tvcore") || initialized.getCount() == 0) return;
+                        int code = info.optInt("tvcore", -1);
+                        if (code != 0 && profile.core.optBoolean("waitForInit", false))
+                            startupError = new IOException("TVBus 引擎初始化失败（" + code + "）");
+                        initialized.countDown();
                     } catch (Exception ignored) { }
                 }
                 public void onStart(String result) { AppLog.i(TAG, "onStart " + result); }
@@ -187,12 +208,12 @@ final class TvbusPlugin implements Closeable {
                         String stream = preparedUrl(new JSONObject(result), profile.core.optBoolean("preferHttp", false));
                         if (stream.isEmpty()) return;
                         if (stream.startsWith("-")) {
-                            fail(active, "TVBus 源返回错误（" + stream + "）"); return;
+                            fail(active, active.protocol + " 源返回错误（" + stream + "）"); return;
                         }
                         TvbusLiveConfig.online(stream);
                         if (active.completed.compareAndSet(false, true))
                             post(active.token, () -> active.callback.ready(stream));
-                    } catch (Exception error) { fail(active, "TVBus 返回的 HLS 地址无效"); }
+                    } catch (Exception error) { fail(active, active.protocol + " 返回的播放地址无效"); }
                 }
                 public void onStop(String result) {
                     AppLog.i(TAG, "onStop " + result);
@@ -203,8 +224,11 @@ final class TvbusPlugin implements Closeable {
                         int error = info.optInt("errno", 0);
                         if (error < 0) {
                             String detail = info.optString("extra_errno", "");
-                            String reason=broker==null?"":broker.failureDetail();
-                            fail(active, "TVBus 源连接失败（" + error + (detail.isEmpty() ? "" : " / " + detail) + "）" + (reason.isEmpty()?"":"："+reason));
+                            TvbusBroker current = broker;
+                            String reason = current == null ? "" : current.failureDetail();
+                            fail(active, active.protocol + " " + (reason.isEmpty()
+                                    ? "频道连接失败（" + error + (detail.isEmpty() ? "" : " / " + detail) + "）"
+                                    : reason));
                         }
                     } catch (Exception ignored) { }
                 }
@@ -215,24 +239,30 @@ final class TvbusPlugin implements Closeable {
                     // FongMi runs the event loop regardless of init's return value;
                     // some SDK versions complete initialization asynchronously.
                     AppLog.i(TAG, "Engine init returned " + result + " (mode=1, serv=0) " + file.getName());
-                    if (profile.core.optBoolean("waitForInit", false) && result != 0) throw new IOException("TVBus init=" + result);
+                    if (profile.core.optBoolean("waitForInit", false) && result != 0)
+                        throw new IOException("TVBus 引擎初始化失败（" + result + "）");
                     call("loop");
                 } catch (Throwable error) {
                     startupError = error;
                     initialized.countDown();
                     AppLog.e(TAG, "Engine loop ended", error);
                     Request active = request;
-                    if (active != null) fail(active, "TVBus 引擎运行失败，请重试");
+                    if (active != null) fail(active, active.protocol + " 引擎运行失败，请重试");
                 }
             }, "tvbus-engine");
             loop.setDaemon(true);
         }
         private void fail(Request active, String message) {
-            active.completed.set(true);
-            post(active.token, () -> active.callback.failed(message));
+            if (active.completed.compareAndSet(false, true))
+                post(active.token, () -> active.callback.failed(message));
         }
-        void ensureStarted() throws Exception {
-            if (!started) {
+        void stopChannel() {
+            boolean submitted = request != null;
+            request = null;
+            if (submitted) try { call("halt"); } catch (Exception ignored) { }
+            if (broker != null) { broker.close(); broker = null; }
+        }
+        private void configureEngine() throws Exception {
             JSONObject settings = TvbusLiveConfig.runtimeCore(profile.core);
             if (settings.optBoolean("dynamicPort", false)) {
                 try (java.net.ServerSocket port = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
@@ -251,17 +281,24 @@ final class TvbusPlugin implements Closeable {
                 if (authReply != null) authReply.close();
                 throw new IOException("TVBus core 参数与原生引擎不兼容", error);
             }
-                started = true; loop.start();
+        }
+        void ensureStarted(int token) throws Exception {
+            if (!started) {
+                configureEngine();
+                started = true;
+                loop.start();
             }
-            // Match TVCore.init(): start the init/run thread, then submit start()
-            // without waiting for init. Channel timeout is handled by play().
             if (profile.core.optBoolean("waitForInit", false)) {
                 long deadline = android.os.SystemClock.elapsedRealtime() + 20000;
                 while (!initialized.await(200, TimeUnit.MILLISECONDS)) {
-                    Request active=request;
-                    if (closed || active == null || generation.get()!=active.token) throw new IOException("TVBus 播放已取消");
-                    if (android.os.SystemClock.elapsedRealtime()>=deadline) throw new IOException("TVBus 初始化超时");
+                    if (closed || generation.get() != token) return;
+                    if (android.os.SystemClock.elapsedRealtime() >= deadline) {
+                        IOException timeout = new IOException("TVBus 引擎初始化超时，请重试");
+                        startupError = timeout;
+                        throw timeout;
+                    }
                 }
+                if (startupError instanceof IOException) throw (IOException) startupError;
                 if (startupError != null) throw new IOException("TVBus 初始化失败", startupError);
             }
         }
@@ -346,13 +383,15 @@ final class TvbusPlugin implements Closeable {
             Exception failure = null;
             for (int attempt = 0; attempt < 2; attempt++) {
                 String url = profile.origin + (attempt == 0 ? "" : (profile.origin.contains("?") ? "&" : "?") + "retry=" + System.currentTimeMillis());
-                HttpURLConnection connection = connect(url);
+                HttpURLConnection connection = null;
                 try {
-                    if (connection.getResponseCode() != 200) throw new IOException("TVBus download HTTP " + connection.getResponseCode());
+                    connection = connect(url);
+                    int status = connection.getResponseCode();
+                    if (status != 200) throw new IOException("TVBus 播放组件下载失败（HTTP " + status + "）");
                     int length = connection.getContentLength();
                     if (length > MAX_BYTES) throw new IOException("TVBus plugin too large");
                     byte[] bytes = read(connection.getInputStream());
-                    if (length >= 0 && bytes.length != length) throw new EOFException("TVBus incomplete download");
+                    if (length >= 0 && bytes.length != length) throw new EOFException("TVBus 播放组件下载不完整，请重试");
                     validate(bytes);
                     String digest = hash(bytes);
                     File target = new File(directory(profile), "libtvcore-" + digest + ".so");
@@ -371,7 +410,7 @@ final class TvbusPlugin implements Closeable {
                     AppLog.i(TAG, "Plugin downloaded bytes=" + bytes.length + " sha256=" + digest);
                     return target;
                 } catch (Exception error) { failure = error; }
-                finally { connection.disconnect(); }
+                finally { if (connection != null) connection.disconnect(); }
             }
             throw failure;
         }
@@ -412,9 +451,9 @@ final class TvbusPlugin implements Closeable {
         closed = true; generation.incrementAndGet(); main.removeCallbacksAndMessages(null);
         worker.execute(() -> {
             if (engine != null) {
-                try { engine.call("halt"); engine.call("close"); } catch (Exception ignored) { }
+                engine.stopChannel();
+                try { engine.call("close"); } catch (Exception ignored) { }
                 if (engine.authReply != null) engine.authReply.close();
-                if (engine.broker != null) engine.broker.close();
             }
         });
         worker.shutdown(); updater.shutdownNow();

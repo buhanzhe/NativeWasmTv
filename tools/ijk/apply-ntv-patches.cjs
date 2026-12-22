@@ -505,6 +505,7 @@ edit(player, '        ffp->ntv_last_video_output_ms = (uint32_t)(av_gettime_rela
             SDL_UnlockMutex(is->videoq.mutex);
         }
         ffp->ntv_last_video_output_ms = (uint32_t)(av_gettime_relative() / 1000);`);
+if (!fs.readFileSync(path.join(root,player),'utf8').includes('case 22002: { /* demux packet to display submission'))
 edit(player, 'int64_t ffp_get_property_int64(FFPlayer *ffp, int id, int64_t default_value)\n{\n    switch (id) {', `int64_t ffp_get_property_int64(FFPlayer *ffp, int id, int64_t default_value)
 {
     switch (id) {
@@ -525,4 +526,6 @@ require('./apply-live-buffer-patches.cjs')(root);
 require('./apply-software-render-patches.cjs')(root);
 require('./apply-buffer-resume-patches.cjs')(root);
 require('./apply-app-log-patches.cjs')(root);
+require('./apply-audio-balance-patches.cjs')(root);
+require('./apply-karaoke-patches.cjs')(root);
 console.log('Applied nTv native playback overlays to ' + root);

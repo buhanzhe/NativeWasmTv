@@ -82,11 +82,16 @@ userscripts/
 tools/
 !tools/
 /tools/*
+!/tools/build-voice-pack.py
 !/tools/cjs/
 !/tools/regression/
 !/tools/tvbus/
 !/tools/ijk/
 /tools/ijk/*
+!/tools/ijk/apply-karaoke-patches.cjs
+!/tools/ijk/ntv_karaoke.h
+!/tests/voice-control.test.cjs
+!/tests/voice-karaoke.test.c
 !/tools/ijk/apply-payload-metrics-patches.cjs
 !/tools/ijk/apply-buffer-resume-patches.cjs
 !/tools/ijk/ntv_buffer_resume.h
@@ -189,6 +194,7 @@ tools/
 !/tests/tvbus-plugin.test.py
 !/tests/tvbus-live-config.test.py
 !/tests/tvbus-playlist.test.cjs
+!/tests/tvbus-startup.test.py
 !/tests/quick-add.test.cjs
 !/tests/control-routes.test.py
 !/tests/video-screenshot.test.py
@@ -203,6 +209,8 @@ tools/
 !/tests/h5e-progressive.test.py
 !/app/src/androidTest/java/xiao/bu/tv/YangshipinAlignmentInstrumentation.java
 !/tests/http-live-recovery.test.py
+!/tests/iptv-refill.test.py
+!/tests/hevc-codec2.test.py
 !/tests/group-password.test.py
 !/tests/playback-gesture-settings.test.py
 !/app/src/androidTest/java/xiao/bu/tv/HttpLiveRecoveryInstrumentation.java

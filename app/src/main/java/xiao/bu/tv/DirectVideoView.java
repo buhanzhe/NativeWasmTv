@@ -115,6 +115,9 @@ public final class DirectVideoView extends FrameLayout implements SurfaceHolder.
     boolean canCaptureMenuBackdrop() {
         // PixelCopy can allocate/read the full decoder buffer inside the driver,
         // even when its destination is a thumbnail. Keep 4K playback off that path.
+        return hasReadyHdFrame();
+    }
+    boolean hasReadyHdFrame() {
         return videoWidth > 0 && videoHeight > 0
                 && (long) videoWidth * videoHeight <= 1920L * 1080
                 && isSurfaceReady() && !isFrameCovered();

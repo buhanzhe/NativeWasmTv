@@ -38,6 +38,7 @@ public static void main(String[] args)throws Exception {
   e.getResponseHeaders().set("X-Message-Seed","upstream-seed");e.sendResponseHeaders(200,reply.length);e.getResponseBody().write(reply);
  }catch(Exception error){throw new RuntimeException(error);}finally{e.close();}};
  server.createContext("/6000",handler);server.createContext("/v1/new_peer",handler);
+ server.createContext("/v1/denied",e->{e.sendResponseHeaders(403,-1);e.close();});
  server.createContext("/v1/unavailable",e->{e.sendResponseHeaders(503,-1);e.close();});server.start();
  String upstream="http://127.0.0.1:"+server.getAddress().getPort();
  String local;
@@ -46,8 +47,11 @@ public static void main(String[] args)throws Exception {
   HttpURLConnection c=(HttpURLConnection)new URL(local).openConnection();c.setDoOutput(true);c.setRequestProperty("X-Message-Seed","unchanged-seed");
   c.getOutputStream().write(body);check(c.getResponseCode()==200);check(Arrays.equals(read(c.getInputStream()),reply));
   check(c.getHeaderField("X-Message-Seed").equals("upstream-seed"));c.disconnect();
+  c=(HttpURLConnection)new URL(local.replace("/6000","/v1/denied")).openConnection();c.setDoOutput(true);c.getOutputStream().write(body);
+  check(c.getResponseCode()==403);check(relay.failureDetail().contains("拒绝访问"));c.disconnect();
   c=(HttpURLConnection)new URL(local.replace("/6000","/v1/new_peer")).openConnection();c.setDoOutput(true);c.setRequestProperty("X-Message-Seed","unchanged-seed");c.getOutputStream().write(body);
   check(c.getResponseCode()==200);check(Arrays.equals(read(c.getInputStream()),reply));c.disconnect();
+  check(relay.failureDetail().isEmpty());
   c=(HttpURLConnection)new URL(local.replace("/6000","/v1/unavailable")).openConnection();c.setDoOutput(true);c.getOutputStream().write(body);
   check(c.getResponseCode()==503);check(relay.failureDetail().contains("503"));c.disconnect();
   c=(HttpURLConnection)new URL(local.replace("/6000","/other")).openConnection();c.setDoOutput(true);c.getOutputStream().write(body);check(c.getResponseCode()==404);c.disconnect();

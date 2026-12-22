@@ -65,8 +65,12 @@ public class HttpContentRoutingCheck {
   r=test("movie.html","text/html",mp4,1);check(r.directMedia&&!r.webPage,"MP4 body must beat HTML MIME");
   byte[] ts=new byte[1024];ts[0]=ts[188]=ts[376]=0x47;
   r=test("stream","application/octet-stream",ts,2);check(r.directMedia&&!r.webPage,"Extensionless TS");
+  check(r.continuousMedia&&r.liveTransportStream,"Unbounded extensionless TS lost live refill policy");
+  NetworkClient.replies.get("http://fixture.test/stream").length=ts.length;
+  r=HttpStreamResolver.resolve("http://fixture.test/stream");
+  check(!r.continuousMedia&&!r.liveTransportStream,"Finite TS must keep file policy");
   r=test("stream","text/plain",new byte[]{'F','L','V',1,0,0},1);check(r.directMedia&&!r.webPage,"FLV magic");
-  check(r.continuousMedia,"Unbounded FLV must retain live reconnect policy");
+  check(r.continuousMedia&&!r.liveTransportStream,"Unbounded FLV must retain live reconnect policy without TS refill");
   NetworkClient.Reply liveRedirect=new NetworkClient.Reply(null,new byte[0]);liveRedirect.status=302;liveRedirect.location="http://fixture.test/stream";
   NetworkClient.replies.put("http://fixture.test/douyu.php?id=747764",liveRedirect);
   r=HttpStreamResolver.resolve("http://fixture.test/douyu.php?id=747764");

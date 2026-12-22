@@ -11,6 +11,7 @@ def method(start, end):
     return src[src.index(start):src.index(end, src.index(start))]
 
 methods = method('    private void switchBrowsingChannel(', '    private void cancelPendingChannelListSelection(')
+methods += method('    private void prepareLegacyVideoSurface(', '    private DirectVideoView standbyVideoView')
 methods += method('    private void finishPhoneSurfaceSwipe()', '    boolean isTelevisionDevice()')
 methods += method('    private final Runnable advanceChannelSwipe =', '    private void animateSourceSwitch(')
 methods += method('    private int profileSwitchIntent;', '    private void startChannelAfterProfile(')
@@ -64,7 +65,9 @@ class FrameHandoffCheck {
  WebLastFrame webLastFrame;
  static class PersonalBackground {int ready;void finishStartup(){ready++;}}
  PersonalBackground personalBackground=new PersonalBackground();
+ Object legacyVideoSurface;boolean legacySurfaceIsIjk;
  static class DirectVideoView {
+  Object getVideoSurface(){return this;}
   boolean covered,released,detached;float x,y;int cancels;
   ViewGroup parent=new FrameLayout();
   DirectVideoView(){}
@@ -79,7 +82,8 @@ class FrameHandoffCheck {
   void setFrameCovered(boolean value){covered=value;}
   boolean isFrameCovered(){return covered;}
   int getVisibility(){return View.VISIBLE;}
-  boolean isTextureOutput(){return false;}boolean canCaptureMenuBackdrop(){return !covered;}
+  boolean texture,eligible=true;
+  boolean isTextureOutput(){return texture;}boolean hasReadyHdFrame(){return eligible&&!covered;}
   void setTranslationX(float value){x=value;}void setTranslationY(float value){y=value;}
  }
  static class Root {
@@ -112,6 +116,7 @@ class FrameHandoffCheck {
  boolean channelSwitchAnimating,channelSwitchEntering,menu=true,observedCoverAtClose,finishing,videoRenderingStarted,audioOnlyPlayback;
  boolean openingQuickChannel,multimediaSuspended,windowContentActive=true;
  int pendingCjsChannelIndex=2,begins;
+ long systemVideoFrameDeadline=1500;
  float channelSwitchDirectionX,channelSwitchDirectionY;
  String remoteCatalogUrl="";int switches;
  Map<String,BrowseCursor> channelCursors=new HashMap<>();Runnable pendingChannelListSelection,finishGestureRebound=()->{};
@@ -128,7 +133,8 @@ class FrameHandoffCheck {
  void closeChannelList(boolean overlay){observedCoverAtClose=videoView.covered;menu=false;}
  String groupNavigationKey(ChannelCatalog.Group g){return "group";}String channelNavigationKey(Channel c){return c.key;}
  boolean isFinishing(){return finishing;}void applyClockLocation(){}
- boolean isTelevisionDevice(){return false;}
+ boolean television;
+ boolean isTelevisionDevice(){return television;}
  boolean isWebViewSource(String url){return url!=null&&url.startsWith("webview://");}
  boolean isAudioArtworkChannel(Channel c,int index){return false;}
  void openChannelList(){}void applyVideoDisplaySettings(DirectVideoView v){}void attachVideoSurfaceCallbacks(DirectVideoView v){}
@@ -152,7 +158,7 @@ class FrameHandoffCheck {
   a.revealIncomingChannel(a.playRequestId);check(a.retainedVideoFrame==retained,"Prepared event cleared the retained frame");
   a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId);check(a.retainedVideoFrame==null,"Decoded frame did not take ownership");
   a=new FrameHandoffCheck();a.videoRenderingStarted=true;retained=a.videoView;
-  a.concealIncomingChannel(a.playRequestId,false);a.stageLegacyChannelOutput();
+  a.concealIncomingChannel(a.playRequestId,false);a.stageChannelOutput();
   check(a.videoView!=retained&&a.retainedVideoFrame==retained&&!retained.detached&&a.videoView.covered,
     "Legacy decoder must start on a separate output below the old picture");
   a.videoRenderingStarted=false;a.revealIncomingChannel(a.playRequestId);
@@ -162,7 +168,46 @@ class FrameHandoffCheck {
   a.concealIncomingChannel(a.playRequestId+1,false);
   check(retained.detached&&a.retainedVideoFrame==a.videoView,"Rapid selection orphaned the old Surface");
   a.root.draw();check(!a.videoView.detached,"A stale reveal retired the current Surface");
+  for(boolean texture:new boolean[]{false,true}){
+   Build.VERSION.SDK_INT=28;
+   a=new FrameHandoffCheck();a.television=true;a.videoRenderingStarted=true;
+   retained=a.videoView;retained.texture=texture;
+   a.startChannel(1,null,null,false);
+   check(a.begins==1&&a.webLastFrame==null&&!retained.covered,"Live TV switched to a UI bitmap before tuning");
+   ++a.playRequestId;a.videoRenderingStarted=false;a.stageChannelOutput();
+   DirectVideoView fresh=a.videoView;
+   check(fresh!=retained&&!retained.covered&&!retained.released&&fresh.covered&&a.waitingForTvVideoFrame(100),
+       "The original TV plane must stay visible until the new first frame");
+   check(!a.waitingForTvVideoFrame(1500),"Missing frame event blocked the playback-clock fallback");
+   a.concealIncomingChannel(++a.playRequestId,false);a.stageChannelOutput();
+   check(a.videoView==fresh&&a.retainedVideoFrame==retained,"Rapid tune allocated another output");
+   a.videoRenderingStarted=true;a.revealIncomingChannel(a.playRequestId-1);a.root.draw();
+   check(!retained.detached&&fresh.covered,"Stale callback uncovered the pending surface");
+   a.revealIncomingChannel(a.playRequestId);a.root.draw();
+   check(!fresh.covered&&!fresh.released&&retained.detached&&!a.waitingForTvVideoFrame(200),"First frame did not replace the TV layer");
+  }
+  for(int skip=0;skip<5;skip++){
+   a=new FrameHandoffCheck();a.videoRenderingStarted=true;a.television=skip!=0;
+   retained=a.videoView;retained.eligible=skip!=1;a.channelSwitchAnimating=skip==2;a.openingQuickChannel=skip==3;
+   if(skip==4){a.ensureWebLastFrame();a.webLastFrame.snapshot=true;}
+   a.concealIncomingChannel(a.playRequestId,false);a.stageChannelOutput();
+   check(a.videoView==retained&&!a.waitingForTvVideoFrame(100),"Unexpected output replacement for guard "+skip);
+  }
+  a=new FrameHandoffCheck();a.television=true;a.videoRenderingStarted=true;retained=a.videoView;
+  a.concealIncomingChannel(a.playRequestId,false);a.stageChannelOutput();a.videoRenderingStarted=false;
+  a.concealIncomingChannel(++a.playRequestId,true);
+  check(retained.detached&&a.videoView.covered&&a.retainedVideoFrame==null,"A plugin inherited the staged TV picture");
   Build.VERSION.SDK_INT=15;
+  for(boolean ijk:new boolean[]{false,true}){
+   a=new FrameHandoffCheck();retained=a.videoView;
+   a.legacyVideoSurface=retained;a.legacySurfaceIsIjk=ijk;
+   a.prepareLegacyVideoSurface(ijk);
+   check(a.videoView==retained,"ICS reopened the same output producer");
+   a.prepareLegacyVideoSurface(!ijk);
+   check(a.videoView!=retained&&a.videoView.covered&&a.retainedVideoFrame==retained,"ICS reused a producer across players");
+   DirectVideoView next=a.videoView;a.prepareLegacyVideoSurface(!ijk);
+   check(a.videoView==next,"Pending start replaced its incoming Surface again");
+  }
   a=new FrameHandoffCheck();retained=a.videoView;retained.params.setMargins(1,2,3,4);
   a.retainedVideoFrame=retained;a.concealedVideoRequestId=a.playRequestId;a.stageIncomingSurface(retained);
   FrameLayout.LayoutParams layout=a.videoView.params;
@@ -185,7 +230,7 @@ class FrameHandoffCheck {
    check(a.channelSwitchAnimating&&a.videoView.y==direction*180&&a.channelBar.pending==a.startChannelSwipeExit,
      "Releasing a live channel swipe snapped the dragged video back to center");
    a.channelSwitchRequestId=++a.playRequestId;a.concealIncomingChannel(a.playRequestId,false);
-   DirectVideoView dragged=a.videoView;a.stageLegacyChannelOutput();
+   DirectVideoView dragged=a.videoView;a.stageChannelOutput();
    check(a.videoView==dragged&&!dragged.covered,"Legacy swipe replaced or hid the output during its exit");
    a.videoRenderingStarted=false;a.channelBar.advance();
    check(a.fromY==direction*180&&a.toY==direction*720,"Legacy exit lost the finger position or direction");

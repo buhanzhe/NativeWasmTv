@@ -22,7 +22,8 @@ local_java=imports+'class LocalControlServer {\n'+between(local,'    static fina
  };
  static class Log {static void w(String t,String m,Exception e){}}
  static void send(Socket s,int status,String type,byte[] body)throws IOException{send(s,status,type,body,"no-store","");}
-'''+between(local,'    private static void sendMediaDownload(', '    private static String findLanAddress(')+'''
+ static String read(InputStream in,boolean first)throws IOException{return readLine(in,first);}
+'''+between(local,'    private static String readLine(', '    private void receiveBackgroundUpload(')+between(local,'    private static void sendMediaDownload(', '    private static String findLanAddress(')+'''
  static void transfer(Socket socket, Resource resource)throws IOException{sendResource(socket,resource);}
  static void transferDownload(Socket socket,MediaFileDownload download){sendMediaDownload(socket,download);}
 }
@@ -128,6 +129,18 @@ check_java=imports+r'''class TransferCheck {
  }
  static LocalControlServer.Resource open(HlsProxyServer p)throws IOException{return p.openForRecording("https://site.test/index.m3u8",p.token("https://cdn.test/media.ts?sign=a%2Bb"),"/api/recording/resource/");}
  public static void main(String[] args)throws Exception{
+  InputStream idle=new InputStream(){public int read()throws IOException{throw new SocketTimeoutException();}};
+  check(LocalControlServer.read(idle,true)==null,"Empty browser preconnection");
+  try{LocalControlServer.read(idle,false);throw new AssertionError("Header timeout ignored");}
+  catch(SocketTimeoutException expected){}
+  InputStream partial=new SequenceInputStream(new ByteArrayInputStream(new byte[]{'G'}),idle);
+  try{LocalControlServer.read(partial,true);throw new AssertionError("Partial request ignored");}
+  catch(SocketTimeoutException expected){}
+  for(String cause:new String[]{"sendto failed: EPIPE (Broken pipe)","Connection reset","Unrelated error"}){
+   Socket closed=new Socket(){public OutputStream getOutputStream()throws IOException{throw new SocketException(cause);}};
+   try{LocalControlServer.send(closed,200,"text/plain",new byte[0]);check(!cause.startsWith("Unrelated"),"Real failure ignored");}
+   catch(SocketException failure){check(cause.startsWith("Unrelated"),"Closed client reported as server failure");}
+  }
   HlsProxyServer p=new HlsProxyServer();
   try{
    p.payload=new byte[8*1024*1024];new Random(42).nextBytes(p.payload);p.declared=p.payload.length;
@@ -202,7 +215,7 @@ with tempfile.TemporaryDirectory(prefix='ntv-transfer-') as directory:
     tmp=Path(directory)
     for name,text in [('LocalControlServer.java',local_java),('HlsProxyServer.java',hls_java),('TransferCheck.java',check_java)]:
         (tmp/name).write_text(text,encoding='utf8')
-    sources=[root/'app/src/main/java/xiao/bu/tv'/name for name in ['HlsUri.java','HlsRecordingPlaylist.java','BoundedResponseReader.java','MediaFileDownload.java']]
+    sources=[root/'app/src/main/java/xiao/bu/tv'/name for name in ['HlsUri.java','HlsRecordingPlaylist.java','BoundedResponseReader.java','MediaFileDownload.java','ControlRequestException.java']]
     sources+=[root/'browser-core/litebrowser/src/main/java/xiao/bu/tv/LiteChunkedOutputStream.java',*tmp.glob('*.java')]
     subprocess.run([str(jdk/'javac.exe'),'--release','8','-encoding','UTF-8','-d',directory,*map(str,sources)],check=True)
     subprocess.run([str(jdk/'java.exe'),'-Xmx64m','-cp',directory,'xiao.bu.tv.TransferCheck'],check=True)

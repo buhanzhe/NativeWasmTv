@@ -4,7 +4,7 @@ package xiao.bu.tv;
 final class ControlSite {
     private static final String[] PAGES = {
             "media", "playback", "channels", "browser", "script", "system", "groups",
-            "flymouse", "advanced", "personalization", "about", "licenses", "plugins"
+            "flymouse", "advanced", "personalization", "about", "licenses", "plugins", "voice"
     };
 
     private ControlSite() { }
@@ -35,6 +35,8 @@ final class ControlSite {
                 || "/css/common.css".equals(path) || "/js/common.js".equals(path)
                 || "/js/navigation.js".equals(path)
                 || "/js/quick-add.js".equals(path)
+                || "/css/voice.css".equals(path) || "/js/voice-intent.js".equals(path)
+                || "/js/voice-asr.js".equals(path) || "/js/voice-processor.js".equals(path)
                 || "/js/ui.js".equals(path)
                 || "/licenses/GPL-3.0.txt".equals(path)
                 || "/css/system.css".equals(path) || "/css/about.css".equals(path)

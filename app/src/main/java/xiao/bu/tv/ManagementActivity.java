@@ -230,6 +230,16 @@ public final class ManagementActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 Uri uri = Uri.parse(url);
                 if (isLocalControlPage(url)) {
+                    // Keep RECORD_AUDIO out of the TV app. Use the browser's per-site grant.
+                    if ("/pages/voice.html".equals(uri.getPath())) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+                            return true;
+                        } catch (android.content.ActivityNotFoundException noBrowser) {
+                            Toast.makeText(ManagementActivity.this, "请在手机浏览器打开管理页使用麦克风",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
                     return false;
                 }
                 try {

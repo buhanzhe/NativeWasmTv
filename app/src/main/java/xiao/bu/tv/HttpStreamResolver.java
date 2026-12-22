@@ -43,6 +43,7 @@ final class HttpStreamResolver {
         final byte[] playlist;
         final long playlistReceivedNanos;
         final boolean continuousMedia;
+        final boolean liveTransportStream;
         final String playbackUrl;
 
         Result(String url, boolean directMedia) {
@@ -63,11 +64,11 @@ final class HttpStreamResolver {
 
         Result(String url, boolean directMedia, boolean webPage, boolean htmlMimeOverride,
                 byte[] playlist, boolean continuousMedia) {
-            this(url, directMedia, webPage, htmlMimeOverride, playlist, continuousMedia, url);
+            this(url, directMedia, webPage, htmlMimeOverride, playlist, continuousMedia, url, false);
         }
 
         Result(String url, boolean directMedia, boolean webPage, boolean htmlMimeOverride,
-                byte[] playlist, boolean continuousMedia, String playbackUrl) {
+                byte[] playlist, boolean continuousMedia, String playbackUrl, boolean transportStream) {
             this.url = url;
             this.directMedia = directMedia;
             this.webPage = webPage;
@@ -75,6 +76,7 @@ final class HttpStreamResolver {
             this.playlist = playlist;
             this.playlistReceivedNanos = System.nanoTime();
             this.continuousMedia = continuousMedia;
+            this.liveTransportStream = continuousMedia && transportStream;
             this.playbackUrl = playbackUrl;
         }
     }
@@ -245,15 +247,11 @@ final class HttpStreamResolver {
                 String contentType = normalizeContentType(connection.getContentType());
                 InputStream input = connection.getInputStream();
                 byte[] probe = readPrefix(input);
-                if (startsWithFlv(probe)) {
-                    return new Result(current, true, false, false, null,
-                            connection.getContentLength() < 0,
-                            connection.getContentLength() < 0 ? mediaEntry : current);
-                }
-                if (startsWithTransportStream(probe)) {
-                    return new Result(current, true, false, false, null,
-                            connection.getContentLength() < 0,
-                            connection.getContentLength() < 0 ? mediaEntry : current);
+                boolean transportStream = startsWithTransportStream(probe);
+                if (transportStream || startsWithFlv(probe)) {
+                    boolean live = connection.getContentLength() < 0;
+                    return new Result(current, true, false, false, null, live,
+                            live ? mediaEntry : current, transportStream);
                 }
                 if (startsWithMp4(probe) || startsWithOtherMedia(probe)) return new Result(current, true);
                 String body = decodeText(probe);

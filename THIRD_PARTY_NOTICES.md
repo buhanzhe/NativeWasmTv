@@ -85,6 +85,20 @@ Source: https://commons.wikimedia.org/wiki/File:45_rpm_record.png
 Original: https://upload.wikimedia.org/wikipedia/commons/8/88/45_rpm_record.png
 The MP3 album cover is drawn over the center at runtime.
 
+## Optional offline speech recognition
+
+The phone browser downloads the following components on demand, or reads the
+same unmodified files from an optional offline pack. The APK does not contain
+the recognition engine or model.
+
+- [@lichess-org/vosk-browser 0.0.3](https://github.com/lichess-org/vosk-browser),
+  based on [vosk-browser by Ciaran O'Reilly](https://github.com/ccoreilly/vosk-browser).
+  Distributed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- [Vosk small Chinese model 0.3](https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-cn-0.3.tar.gz).
+  Copyright 2019 Alpha Cephei Inc. All Rights Reserved.
+  The model credits Xingyu Na for the multi-cn recipe in Kaldi.
+  See the [upstream model notice](https://github.com/ccoreilly/vosk-browser/blob/master/examples/react/public/models/NOTICE).
+
 ## anti-AD
 
 When web ad blocking is enabled, the app downloads the AdGuard-compatible

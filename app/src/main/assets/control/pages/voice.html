@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>语音遥控 · 网页电视</title>
+  <script src="/js/theme.js"></script>
+  <link rel="stylesheet" href="/css/voice.css">
+</head>
+<body>
+<main>
+  <header>
+    <a id="back" href="/index.html" aria-label="返回遥控器"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></a>
+    <span id="channel">正在连接电视…</span>
+  </header>
+  <h1>语音遥控</h1>
+  <nav aria-label="选择功能">
+    <button id="voiceMode" aria-pressed="true">语音指令</button>
+    <button id="micMode" aria-pressed="false">K 歌话筒</button>
+  </nav>
+  <section id="secure" hidden>
+    <h2>麦克风需要安全连接</h2>
+    <p id="secureText">正在准备本机 HTTPS 地址…</p>
+    <details id="identity" hidden><summary>本机证书指纹（SHA-256）</summary><code id="fingerprint"></code></details>
+    <a class="go" id="secureLink" hidden>打开 HTTPS 语音页</a>
+  </section>
+  <section id="stage">
+    <div id="wave" aria-hidden="true"></div>
+    <button id="talk" aria-label="开始语音识别" disabled>
+      <svg viewBox="0 0 32 32"><rect x="11" y="3" width="10" height="17" rx="5"/><path d="M6 15a10 10 0 0 0 20 0M16 25v4m-5 0h10"/></svg>
+      <span></span>
+    </button>
+    <h2 id="action">点按说话</h2>
+    <p id="result" role="status" aria-live="polite">正在检查浏览器…</p>
+    <div id="choices"></div>
+    <progress id="progress" hidden></progress>
+  </section>
+  <div id="commands">
+    <h3>试试这样说</h3>
+    <div id="examples"><button>切换到央视一套</button><button>下一台</button><button>暂停播放</button><button>调大音量</button></div>
+    <form id="manual"><input aria-label="输入指令" maxlength="60" placeholder="也可以输入频道名或指令"><button type="submit">发送</button></form>
+    <p class="note" id="modelNote">中文识别在此浏览器离线运行。首次使用下载约 35 MB，之后复用本地缓存。语音不会上传。</p>
+    <label id="importLabel">导入离线语音包<input id="pack" type="file" accept=".ntvasr,application/octet-stream"></label>
+  </div>
+  <div id="karaoke" hidden>
+    <section class="controls">
+      <label for="gain">话筒音量 <output id="volume">65%</output></label>
+      <input id="gain" type="range" min="0" max="150" value="65" step="5">
+      <label for="vocal">削弱原唱<input type="checkbox" id="vocal" disabled></label>
+      <p id="support">开启话筒后可用，需 IJK 播放立体声节目。</p>
+    </section>
+    <p class="note">声音只传到局域网内的电视。请先调低电视音量，远离扬声器，避免啸叫。离开页面自动关闭话筒。</p>
+  </div>
+</main>
+<script src="/js/voice-intent.js"></script>
+<script src="/js/voice-asr.js"></script>
+<script src="/js/pages/voice.js"></script>
+<script src="/js/ui.js"></script>
+</body>
+</html>

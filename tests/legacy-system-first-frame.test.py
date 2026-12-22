@@ -3,13 +3,26 @@ import subprocess,tempfile,os
 root=Path(__file__).resolve().parents[1];s=(root/'app/src/main/java/xiao/bu/tv/MainActivity.java').read_text('utf8');a=s.index('    private void probeLegacySystemVideoReady(');b=s.index('    private void markAndroidHlsVideoReady(',a);method=s[a:b]
 a=s.index('    private boolean shouldRetryLegacyMp4(')
 method+=s[a:s.index('    private void retryLegacyVideo(',a)]
+start=s.index('        nextPlayer.setOnInfoListener(',s.index('    private void startAndroidMediaPlayer('))
+info=s[s.index('            if (player != mediaPlayer',start):s.index('            return true;\n        });',start)]
+method+='''
+ static class IMediaPlayer {static final int MEDIA_INFO_BUFFERING_START=701,MEDIA_INFO_BUFFERING_END=702,MEDIA_INFO_VIDEO_RENDERING_START=3;}
+ static class Proxy {boolean mediaMakingProgress(long ms){return false;}}
+ Proxy proxy;long bufferingStartedAt,PLAYBACK_BUFFERING_RECOVERY_MS=15000;
+ int bufferingEventId,androidMp3FallbackRequestId;
+ void refreshChannelPlaybackStatus(){}
+ void recoverStalledPlayback(int id,AndroidMediaPlayer p,String reason){}
+ void markAndroidHlsVideoReady(AndroidMediaPlayer p,Channel c,int id,boolean frame){marks++;}
+ boolean info(AndroidMediaPlayer mediaPlayer,int sourceRequestId,int what){
+  AndroidMediaPlayer nextPlayer=mediaPlayer;boolean hls=true,systemVideo=true;Channel channel=new Channel();
+ '''+info+'return true;}'
 java='''import java.util.*;class ProbeCheck {
  static final String PLAYER_ENGINE_SYSTEM="system",DECODE_MODE_AUTO="auto";
  String playerEngine="ijk",decodeMode="auto";boolean audioOnlyPlayback;
  static boolean useAndroidMp4Player(int sdk,String url){return sdk<=15&&url.endsWith(".mp4");}
  static class Build {static class VERSION {static int SDK_INT=15;}}
  static class SystemClock {static long now;static long elapsedRealtime(){return now;}}
- static class AndroidMediaPlayer {long position;boolean playing=true;int width=320,height=180;long getCurrentPosition(){return position;}boolean isPlaying(){return playing;}int getVideoWidth(){return width;}int getVideoHeight(){return height;}}
+ static class AndroidMediaPlayer {long position;boolean playing=true;int width=320,height=180,reads;long getDuration(){reads++;return 0;}long getCurrentPosition(){return position;}boolean isPlaying(){return playing;}int getVideoWidth(){return width;}int getVideoHeight(){return height;}}
  static class LegacyStreamMediaPlayer extends AndroidMediaPlayer {}
  static class Channel {}
  static class Queue {Runnable pending;int posts;void postDelayed(Runnable r,long delay){pending=r;posts++;}void tick(){SystemClock.now+=250;Runnable r=pending;pending=null;if(r!=null)r.run();}}
@@ -19,6 +32,12 @@ java='''import java.util.*;class ProbeCheck {
  void start(){SystemClock.now=0;probeLegacySystemVideoReady(player,new Channel(),1);}
  static void ok(boolean b){if(!b)throw new AssertionError();}
  public static void main(String[] args){
+  ProbeCheck test=new ProbeCheck();test.prepared=false;
+  ok(test.info(test.player,1,701)&&test.info(test.player,1,702));
+  ok(test.player.reads==0&&test.channelBar.posts==0&&!test.buffering);
+  test.prepared=true;ok(!test.info(test.player,0,701)&&test.player.reads==0);
+  ok(test.info(test.player,1,701)&&test.player.reads==1&&test.buffering&&test.channelBar.posts==1);
+  ok(test.info(test.player,1,702)&&!test.buffering);
   for(int mode=0;mode<12;mode++){
    ProbeCheck c=new ProbeCheck();c.player.width=c.player.height=0;c.player.position=2000;
    String url="movie.mp4";

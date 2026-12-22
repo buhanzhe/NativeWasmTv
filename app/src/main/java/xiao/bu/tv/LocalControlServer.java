@@ -32,6 +32,9 @@ import java.util.concurrent.TimeUnit;
 
 final class LocalControlServer implements Closeable {
     interface Listener {
+        File voiceIdentity();
+        Closeable holdVoiceNetwork();
+        int karaoke(int mode);
         default String managementAddress(){return null;}
         String multimediaControl(JSONObject request) throws Exception;
 
@@ -130,6 +133,8 @@ final class LocalControlServer implements Closeable {
     private volatile boolean running;
     private volatile String advertisedLanAddress;
     private ServerSocket serverSocket;
+    private volatile VoiceTls voiceTls;
+    private final VoiceSocket microphone = new VoiceSocket();
     private Thread acceptThread;
     private volatile long advertisedLanAddressAt;
     private final Object takeoverOutputLock = new Object();
@@ -183,7 +188,7 @@ final class LocalControlServer implements Closeable {
         acceptThread = new Thread(new Runnable() {
             @Override
             public void run() {
-                acceptLoop();
+                acceptLoop(serverSocket);
             }
         }, "local-control-server");
         acceptThread.start();
@@ -250,10 +255,22 @@ final class LocalControlServer implements Closeable {
         return "http://127.0.0.1:" + getPort() + "/index.html";
     }
 
-    private void acceptLoop() {
-        while (running) {
+    private synchronized VoiceTls startVoiceTls(InetAddress address) throws Exception {
+        if (!running) throw new IOException("网页服务已停止");
+        VoiceTls current = voiceTls;
+        if (current != null && current.address.equals(address) && !current.socket.isClosed()) return current;
+        if (current != null) current.socket.close();
+        final VoiceTls voice = new VoiceTls(listener.voiceIdentity(), address, getPort() + 10);
+        voiceTls = voice;
+        if (!running) { voice.socket.close(); throw new IOException("网页服务已停止"); }
+        new Thread(() -> acceptLoop(voice.socket), "voice-https").start();
+        return voice;
+    }
+
+    private void acceptLoop(ServerSocket server) {
+        while (running && server != null && !server.isClosed()) {
             try {
-                final Socket socket = serverSocket.accept();
+                final Socket socket = server.accept();
                 try {
                     clientWorkers.execute(new Runnable() {
                         @Override
@@ -268,7 +285,7 @@ final class LocalControlServer implements Closeable {
                     }
                 }
             } catch (IOException error) {
-                if (running) {
+                if (running && !server.isClosed()) {
                     AppLog.w(TAG, "Unable to accept management connection", error);
                 }
             }
@@ -279,11 +296,12 @@ final class LocalControlServer implements Closeable {
         try {
             socket.setSoTimeout(SOCKET_TIMEOUT_MS);
             BufferedInputStream input = new BufferedInputStream(socket.getInputStream());
-            String requestLine = readLine(input);
+            String requestLine = readLine(input, true);
             if (requestLine == null) {
                 return;
             }
-            if ("NTV-TAKEOVER/1".equals(requestLine)) {
+            boolean secure = socket instanceof javax.net.ssl.SSLSocket;
+            if (!secure && "NTV-TAKEOVER/1".equals(requestLine)) {
                 handleTakeoverSession(socket, input);
                 return;
             }
@@ -295,6 +313,8 @@ final class LocalControlServer implements Closeable {
             }
             String method = requestParts[0];
             String path = requestParts[1];
+            boolean voiceRequest = path.startsWith("/api/voice/");
+            String origin = null, host = null, upgrade = null, wsKey = null, wsVersion = null;
             long contentLength = 0;
             boolean invalidContentLength = false;
             boolean chunkedBody = false;
@@ -304,7 +324,12 @@ final class LocalControlServer implements Closeable {
                 int colon = line.indexOf(':');
                 String headerName = colon > 0 ? line.substring(0, colon).trim() : "";
                 String headerValue = colon > 0 ? line.substring(colon + 1).trim() : "";
-                if ("range".equalsIgnoreCase(headerName)) {
+                if ("origin".equalsIgnoreCase(headerName)) origin = headerValue;
+                else if ("host".equalsIgnoreCase(headerName)) host = headerValue;
+                else if ("upgrade".equalsIgnoreCase(headerName)) upgrade = headerValue;
+                else if ("sec-websocket-key".equalsIgnoreCase(headerName)) wsKey = headerValue;
+                else if ("sec-websocket-version".equalsIgnoreCase(headerName)) wsVersion = headerValue;
+                else if ("range".equalsIgnoreCase(headerName)) {
                     downloadRange = headerValue;
                 } else if ("if-range".equalsIgnoreCase(headerName)) {
                     downloadIfRange = headerValue;
@@ -328,6 +353,43 @@ final class LocalControlServer implements Closeable {
                 send(socket, 400, "application/json; charset=utf-8",
                         jsonError("请求长度无效"));
                 return;
+            }
+            if (voiceRequest || secure && "POST".equals(method)) {
+                if (!VoiceSocket.sameOrigin(socket, host, origin))
+                    throw new ControlRequestException(403, "请从本机管理页打开语音");
+            }
+            if ("/api/voice/secure".equals(path) && "POST".equals(method) && !secure) {
+                try {
+                    VoiceTls tls = startVoiceTls(socket.getLocalAddress());
+                    send(socket, 200, "application/json", new JSONObject()
+                            .put("port", tls.socket.getLocalPort()).put("fingerprint", tls.fingerprint)
+                            .toString().getBytes("UTF-8"));
+                } catch (Exception error) {
+                    AppLog.w(TAG, "Unable to start voice HTTPS", error);
+                    if (error instanceof java.net.BindException)
+                        throw new ControlRequestException(503, "语音端口被占用，请关闭占用端口的应用");
+                    if (error instanceof VoiceTls.UnsupportedTls)
+                        throw new ControlRequestException(503, "电视系统缺少 TLS 1.2，无法开启安全麦克风");
+                    throw new ControlRequestException(503, "设备无法启动语音 HTTPS，请检查系统时间和端口");
+                }
+                return;
+            }
+            if ("/api/voice/mic".equals(path) && "GET".equals(method)
+                    && "websocket".equalsIgnoreCase(upgrade) && "13".equals(wsVersion)
+                    && (secure || socket.getLocalAddress().isLoopbackAddress())) {
+                microphone.serve(socket, input, wsKey, listener);
+                return;
+            }
+            if (secure) {
+                // This extra listener only serves the voice page and its small control requests.
+                String resource = path.split("\\?", 2)[0];
+                boolean allowed = "GET".equals(method)
+                        && ("/api/state?view=home".equals(path) || "/pages/voice.html".equals(resource)
+                        || "/js/theme.js".equals(resource) || "/js/ui.js".equals(resource) || "/js/pages/voice.js".equals(resource)
+                        || "/css/voice.css".equals(resource) || resource.startsWith("/js/voice-") && ControlSite.contains(resource))
+                        || "POST".equals(method) && ("/api/control".equals(path) || "/api/media/control".equals(path));
+                if (!allowed || chunkedBody || contentLength > 1024)
+                    throw new ControlRequestException(403, "此端口仅用于语音遥控");
             }
             if ("GET".equals(method) && "/api/media/download".equals(path.split("\\?", 2)[0])) {
                 MediaFileDownload download = listener.mediaDownload(queryParameter(path, "sourceKey"),
@@ -354,6 +416,17 @@ final class LocalControlServer implements Closeable {
             byte[] body = chunkedBody
                     ? readChunkedBody(input, bodyLimit)
                     : readFixedBody(input, (int) contentLength);
+            if (secure && "POST".equals(method)) {
+                JSONObject command = new JSONObject(new String(body, "UTF-8"));
+                String action = command.optString("action");
+                boolean allowed = "/api/media/control".equals(path)
+                        ? ("pause".equals(action) || "play".equals(action)) && command.length() == 1
+                        : ("play".equals(action) && command.has("group") && command.has("channel") && command.length() == 3)
+                        || ("volume".equals(action) && command.has("direction") && command.length() == 2)
+                        || (("next".equals(action) || "previous".equals(action) || "sourceNext".equals(action))
+                            && command.length() == 1);
+                if (!allowed) throw new ControlRequestException(403, "不支持的语音指令");
+            }
             route(socket, method, path, body);
         } catch (Exception error) {
             if(error instanceof ControlRequestException)
@@ -684,10 +757,22 @@ final class LocalControlServer implements Closeable {
     }
 
     private static String readLine(InputStream input) throws IOException {
+        return readLine(input, false);
+    }
+
+    private static String readLine(InputStream input, boolean firstLine) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         int previous = -1;
         int value;
-        while ((value = input.read()) != -1) {
+        while (true) {
+            try {
+                value = input.read();
+            } catch (java.net.SocketTimeoutException timeout) {
+                // A browser may preconnect without ever sending a request.
+                if (firstLine && output.size() == 0) return null;
+                throw timeout;
+            }
+            if (value == -1) break;
             if (previous == '\r' && value == '\n') {
                 byte[] bytes = output.toByteArray();
                 int length = bytes.length > 0 && bytes[bytes.length - 1] == '\r'
@@ -896,11 +981,18 @@ final class LocalControlServer implements Closeable {
 
     private static void send(Socket socket, int status, String contentType, byte[] body,
             String cacheControl, String extraHeaders) throws IOException {
-        BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
-        output.write(responseHeaders(status, contentType, body.length, cacheControl,
-                extraHeaders).getBytes("ISO-8859-1"));
-        output.write(body);
-        output.flush();
+        try {
+            BufferedOutputStream output = new BufferedOutputStream(socket.getOutputStream());
+            output.write(responseHeaders(status, contentType, body.length, cacheControl,
+                    extraHeaders).getBytes("ISO-8859-1"));
+            output.write(body);
+            output.flush();
+        } catch (SocketException error) {
+            // The caller closed this response. A second HTTP error cannot be delivered.
+            String message = String.valueOf(error.getMessage());
+            if (!message.contains("EPIPE") && !message.contains("Broken pipe")
+                    && !message.contains("ECONNRESET") && !message.contains("Connection reset")) throw error;
+        }
     }
 
     private static String responseHeaders(int status, String contentType, long length,
@@ -976,6 +1068,9 @@ final class LocalControlServer implements Closeable {
     @Override
     public void close() {
         running = false;
+        microphone.close();
+        VoiceTls tls = voiceTls;
+        if (tls != null) try { tls.socket.close(); } catch (IOException ignored) { }
         if (serverSocket != null) {
             try {
                 serverSocket.close();

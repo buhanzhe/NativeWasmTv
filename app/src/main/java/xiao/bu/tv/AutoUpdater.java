@@ -322,6 +322,12 @@ final class AutoUpdater {
         if (versionCode < 1 || versionName.length() == 0) {
             throw new JSONException("Invalid version metadata");
         }
+        // Old manifests predate some flavors (notably ntvFull). Only an
+        // installable update needs an asset. Same-version 32 -> 64 still does.
+        if (versionCode < BuildConfig.VERSION_CODE
+                || versionCode == BuildConfig.VERSION_CODE && !architectureUpgrade) {
+            return new UpdateInfo(versionCode, versionName, "", "", releaseNotes, apkAsset, false);
+        }
         if (apkUrl.length() == 0) {
             throw new JSONException("Missing APK URL for " + apkAsset);
         }
