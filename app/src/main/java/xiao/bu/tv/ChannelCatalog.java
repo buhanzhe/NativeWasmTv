@@ -102,7 +102,7 @@ final class ChannelCatalog {
             yangshipinChannel("25", "甘肃卫视", "600190408", "2025561703"),
             yangshipinChannel("26", "宁夏卫视", "600190737", "2025608503"),
             yangshipinChannel("27", "内蒙古卫视", "600190401", "2025561203"),
-            yangshipinChannel("28", "云南卫视", "600190402", "2025561303"),
+            yangshipinChannel("28", "云南卫视", "600190402", "2051121303"),
             yangshipinChannel("29", "山西卫视", "600190407", "2025560803"),
             yangshipinChannel("30", "青海卫视", "600190406", "2025559103"),
             yangshipinChannel("31", "西藏卫视", "600190403", "2025558003"),
