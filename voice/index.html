@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN" data-voice-pages>
+<head>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src ws:; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>K 歌话筒 · 网页电视</title>
+  <script src="./js/theme.js"></script>
+  <link rel="stylesheet" href="./css/voice.css">
+</head>
+<body>
+<main>
+  <header>
+    <a id="back" hidden aria-label="返回遥控器"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></a>
+    <span id="channel">正在准备话筒…</span>
+  </header>
+  <h1>K 歌话筒</h1>
+  <nav hidden aria-label="选择功能">
+    <button id="voiceMode" aria-pressed="true">语音指令</button>
+    <button id="micMode" aria-pressed="false">K 歌话筒</button>
+  </nav>
+  <section id="online" hidden>
+    <h2>免证书话筒</h2>
+    <p>由 GitHub Pages 提供话筒页面。允许访问本地网络后，声音直接传给电视。局域网内传音未加密，请仅在可信 Wi-Fi 下使用。</p>
+    <button id="openOnline" class="go">打开在线话筒</button>
+    <p id="onlineStatus" role="status"></p>
+  </section>
+  <section id="secure" hidden>
+    <h2 id="secureTitle">实时话筒需要安全连接</h2>
+    <p id="secureText">正在准备本机 HTTPS 地址…</p>
+    <details id="identity" hidden><summary>本机证书指纹（SHA-256）</summary><code id="fingerprint"></code></details>
+    <a class="go" id="secureLink" hidden>打开 HTTPS 语音页</a>
+  </section>
+  <div id="engineRow" hidden>
+    <label for="engine">离线识别</label>
+    <select id="engine"><option value="phone">手机 · 完整中文</option><option value="tv">电视 · 常用口令</option></select>
+  </div>
+  <section id="stage">
+    <div id="wave" aria-hidden="true"></div>
+    <button id="talk" aria-label="开始语音识别" disabled>
+      <svg viewBox="0 0 32 32"><rect x="11" y="3" width="10" height="17" rx="5"/><path d="M6 15a10 10 0 0 0 20 0M16 25v4m-5 0h10"/></svg>
+      <span></span>
+    </button>
+    <h2 id="action">正在加载语音组件…</h2>
+    <p id="result" role="status" aria-live="polite">正在连接电视，请稍候</p>
+    <input id="clip" type="file" accept="audio/*" capture hidden>
+    <button id="offerSecure" hidden>使用 HTTPS 实时录音</button>
+    <a id="pairAgain" class="go" hidden>返回电视管理页</a>
+    <div id="choices"></div>
+    <progress id="progress" hidden></progress>
+  </section>
+  <div id="commands" hidden>
+    <h3>试试这样说</h3>
+    <div id="examples"><button>切换到央视一套</button><button>下一台</button><button>暂停播放</button><button>调大音量</button></div>
+    <form id="manual"><input aria-label="输入指令" maxlength="60" placeholder="也可以输入频道名或指令"><button type="submit">发送</button></form>
+    <p class="note" id="modelNote">中文识别在此浏览器离线运行。首次使用下载约 35 MB，之后复用本地缓存。语音不会上传。</p>
+    <label id="importLabel"><span id="importText">导入离线语音包</span><input id="pack" type="file" accept=".ntvasr,application/octet-stream"></label>
+  </div>
+  <div id="karaoke" hidden>
+    <section class="controls">
+      <label for="gain">话筒音量 <output id="volume">65%</output></label>
+      <input id="gain" type="range" min="0" max="150" value="65" step="5">
+      <label>回声消除<input type="checkbox" id="echo" checked></label>
+      <label>环境降噪<input type="checkbox" id="noise" checked></label>
+      <p id="captureInfo">优先使用设备音频处理，支持时合并双声道。</p>
+      <label for="vocal">削弱原唱<input type="checkbox" id="vocal" disabled></label>
+      <p id="support">开启话筒后可用，需 IJK 播放立体声节目。</p>
+    </section>
+    <p class="note" id="transport"></p>
+    <p class="note">请先调低电视音量，远离扬声器，避免啸叫。离开页面自动关闭话筒。</p>
+  </div>
+  <section id="recording" hidden>
+    <h2>短录音传音</h2>
+    <p>用系统录音机录制或选择 8 秒内的音频，确认后在电视播放。此方式不能实时跟唱。</p>
+    <p id="recordPrivacy"></p>
+    <input id="recordFile" type="file" accept="audio/*" capture hidden>
+    <button id="recordPick" class="go">录音或选择音频</button>
+    <button id="recordSend" class="go" hidden>在电视播放</button>
+    <p role="status" id="recordResult"></p>
+  </section>
+</main>
+<script src="./js/voice-link.js"></script>
+<script src="./js/voice-filter.js"></script>
+<script src="./js/pages/voice.js"></script>
+</body>
+</html>
