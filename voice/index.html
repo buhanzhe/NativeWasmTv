@@ -1,21 +1,22 @@
 <!doctype html>
 <html lang="zh-CN" data-voice-pages>
 <head>
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src ws:; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#11151b">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ws:; worker-src 'self'; base-uri 'none'; form-action 'none'">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>K 歌话筒 · 网页电视</title>
   <script src="./js/theme.js"></script>
-  <link rel="stylesheet" href="./css/voice.css">
+  <link rel="stylesheet" href="./css/voice.css?v=studio1">
 </head>
 <body>
 <main>
   <header>
     <a id="back" hidden aria-label="返回遥控器"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></a>
+    <h1>K 歌话筒</h1>
     <span id="channel">正在准备话筒…</span>
   </header>
-  <h1>K 歌话筒</h1>
   <nav hidden aria-label="选择功能">
     <button id="voiceMode" aria-pressed="true">语音指令</button>
     <button id="micMode" aria-pressed="false">K 歌话筒</button>
@@ -37,13 +38,20 @@
     <select id="engine"><option value="phone">手机 · 完整中文</option><option value="tv">电视 · 常用口令</option></select>
   </div>
   <section id="stage">
-    <div id="wave" aria-hidden="true"></div>
-    <button id="talk" aria-label="开始语音识别" disabled>
-      <svg viewBox="0 0 32 32"><rect x="11" y="3" width="10" height="17" rx="5"/><path d="M6 15a10 10 0 0 0 20 0M16 25v4m-5 0h10"/></svg>
-      <span></span>
-    </button>
+    <div class="deck">
+      <div id="wave" aria-hidden="true"></div>
+      <button id="talk" aria-label="开始语音识别" disabled>
+        <svg viewBox="0 0 32 32"><rect x="11" y="3" width="10" height="17" rx="5"/><path d="M6 15a10 10 0 0 0 20 0M16 25v4m-5 0h10"/></svg>
+        <span></span>
+        <img id="studioMic" alt="" width="360" height="580" draggable="false">
+        <b id="studioSwitch" aria-hidden="true"></b>
+      </button>
+    </div>
     <h2 id="action">正在加载语音组件…</h2>
     <p id="result" role="status" aria-live="polite">正在连接电视，请稍候</p>
+    <ol id="pairSteps" aria-label="电视管理页中的操作步骤" hidden>
+      <li>语音遥控</li><li>K 歌话筒</li><li>打开在线话筒</li>
+    </ol>
     <input id="clip" type="file" accept="audio/*" capture hidden>
     <button id="offerSecure" hidden>使用 HTTPS 实时录音</button>
     <a id="pairAgain" class="go" hidden>返回电视管理页</a>
@@ -82,6 +90,6 @@
 </main>
 <script src="./js/voice-link.js"></script>
 <script src="./js/voice-filter.js"></script>
-<script src="./js/pages/voice.js"></script>
+<script src="./js/pages/voice.js?v=studio1"></script>
 </body>
 </html>

@@ -64,3 +64,154 @@ output{font-variant-numeric:tabular-nums;color:var(--blue)}
 @keyframes pulse{from{box-shadow:0 0 0 4px var(--tint)}to{box-shadow:0 0 0 12px var(--tint)}}
 @media(prefers-reduced-motion:reduce){#stage[aria-busy=true] #talk{animation:none}}
 @media(max-height:620px){main{padding-top:10px}h1{font-size:25px;margin:5px 0 10px}#stage{padding:12px}#talk{width:76px;height:76px}#wave{height:26px;margin-bottom:13px}#action{margin-top:17px}}
+
+/* Keep the speech remote lightweight. Only the karaoke stage uses the studio artwork. */
+#studioMic,#studioSwitch{display:none}
+html[data-voice-pages] {
+  --text:#f1f5fb;--sub:#acb7c6;--card:#212831;--line:#353e49;--blue:#64d7ff;
+  --fill:#10161e;--tint:#203e50;--bg:#11151b;
+  background:var(--bg);color-scheme:dark;
+}
+[data-voice-pages] body {
+  min-height:100vh;
+  background:radial-gradient(ellipse at 50% 0%,#2a343f 0%,#171d25 47%,#10141a 95%);
+}
+[data-voice-pages] main {padding-top:calc(24px + env(safe-area-inset-top));padding-bottom:28px}
+[data-voice-pages] header {gap:12px;margin:0 3px 18px}
+[data-voice-pages] h1 {
+  display:flex;align-items:center;margin:0 auto 0 0;
+  font-size:24px;letter-spacing:.2px;font-weight:700;text-shadow:0 2px 3px #0005;
+}
+[data-voice-pages] #back[hidden] + h1:before {
+  content:"";display:block;width:3px;height:24px;border-radius:4px;margin:0 20px 0 11px;
+  background:#7ae8ff;box-shadow:-5px 0 0 -.25px #4cc2fa,5px 0 0 -.25px #4cc2fa,-10px 0 #268fcc,10px 0 #268fcc;
+  clip-path:polygon(-350% 36%,-140% 36%,-140% 19%,0 19%,0 0,100% 0,100% 23%,280% 23%,280% 35%,460% 35%,460% 65%,280% 65%,280% 77%,100% 77%,100% 100%,0 100%,0 81%,-140% 81%,-140% 64%,-350% 64%);
+}
+[data-voice-pages] #back {
+  background:linear-gradient(#38414b,#222831);box-shadow:inset 0 1px #ffffff30,0 1px 3px #0008;
+}
+[data-voice-pages] #channel {
+  max-width:49%;color:#c0cbd7;font-size:13px;letter-spacing:.25px;font-variant-numeric:tabular-nums;
+}
+[data-voice-pages] #channel:before {
+  content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin:0 8px 2px 0;
+  background:#53d7ff;box-shadow:0 0 8px #1dbfffaa,0 0 0 2px #0c131a;
+}
+[data-voice-pages] #back[hidden] ~ #channel:before {background:#ffbc68;box-shadow:0 0 7px #e1984677,0 0 0 2px #100f0e}
+#stage.studio {
+  --size:clamp(145px,22vh,194px);
+  padding:0 0 18px;overflow:hidden;color:#f1f6ff;
+  border:1px solid #070b10;border-radius:24px;background:linear-gradient(175deg,#323a45,#202630 68%,#1d232c);
+  box-shadow:inset 0 1px 1px #ffffff3b,inset 0 -2px 1px #0005,0 1px 1px #ffffff1c,0 14px 35px -14px #000b;
+}
+#stage[data-mic="unpaired"] {--size:clamp(176px,33vh,248px);padding-bottom:26px}
+.studio .deck {
+  position:relative;isolation:isolate;margin:8px 8px 0;padding:20px 0 15px;
+  border-radius:17px;overflow:hidden;
+  background:radial-gradient(ellipse at 50% 44%,#315776 0%,#1b2d42 28%,#101a26 60%,#0b1119 100%);
+  box-shadow:0 1px 0 #ffffff2b,0 -1px 2px #0009,inset 0 0 0 1px #050a11,inset 0 3px 8px #050910;
+}
+.studio .deck:before,.studio .deck:after {
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+}
+.studio .deck:before {
+  background:radial-gradient(circle,#03080d 1px,transparent 1.6px) 0 0/5px 5px,
+    radial-gradient(circle,#dcecff32 1px,transparent 1.55px) 0 .7px/5px 5px;
+  mask-image:linear-gradient(90deg,#000b,transparent 44%,transparent 56%,#000b);
+  -webkit-mask-image:linear-gradient(90deg,#000b,transparent 44%,transparent 56%,#000b);
+}
+.studio .deck:after {
+  background:radial-gradient(ellipse 32% 4% at 50% calc(20px + var(--size) - 3px),#000e,transparent 80%),
+    radial-gradient(ellipse 70% 16% at 50% calc(20px + var(--size)),#75b4de35,transparent 96%);
+}
+.studio #talk {
+  width:100%;height:auto;display:block;margin:0;padding:0;background:none;border-radius:0;
+  opacity:1;box-shadow:none;position:relative;outline-offset:-4px;
+}
+.studio #talk:disabled {cursor:default}
+.studio #talk:not(:disabled):active {transform:translateY(1px)}
+.studio #talk svg,.studio #talk.active span {display:none}
+.studio #studioMic {
+  display:block;object-fit:contain;width:auto;height:var(--size);margin:auto;
+  user-select:none;pointer-events:none;filter:drop-shadow(0 7px 6px #0007);
+}
+.studio #talk:has(#studioMic[hidden]) svg {display:block;height:var(--size);margin:auto;color:#87dfff}
+.studio #wave {
+  position:absolute;left:5%;right:5%;top:calc(20px + var(--size) * .44);height:40px;
+  margin:-20px auto 0;gap:0;justify-content:space-between;max-width:448px;pointer-events:none;
+  opacity:.76;
+}
+.studio #wave i {background:#51cbff;box-shadow:0 0 6px #06aeff99;width:3px}
+.studio #wave i:nth-child(16) {visibility:hidden;width:calc(var(--size) * .68)}
+.studio:not([data-mic="live"]) #wave i:nth-child(3n) {height:11px}
+.studio:not([data-mic="live"]) #wave i:nth-child(4n) {height:18px}
+.studio:not([data-mic="live"]) #wave i:nth-child(5n) {height:8px}
+.studio:not([data-mic="live"]) #wave i:nth-child(7n) {height:29px}
+.studio:not([data-mic="live"]) #wave i:nth-child(11n) {height:43px}
+.studio[data-mic="live"] #wave {opacity:1}
+.studio[data-mic="live"] #wave i {background:#83ebff}
+.studio #talk:enabled #studioSwitch {
+  display:inline-flex;align-items:center;justify-content:center;gap:10px;min-width:162px;
+  height:44px;border-radius:24px;margin-top:16px;padding:0 20px;
+  font-size:16px;font-weight:600;letter-spacing:.5px;color:white;text-shadow:0 1px 2px #0004;
+  background:linear-gradient(#42baff,#127cda 66%,#1065b6);
+  box-shadow:inset 0 1px 1px #bce9ff, inset 0 -2px 2px #09427c,0 0 0 4px #080e16,0 2px 0 4px #ffffff24;
+}
+.studio #studioSwitch:before {content:"";width:9px;height:9px;border:2px solid #fff;border-radius:50%}
+.studio #talk.active #studioSwitch {
+  background:linear-gradient(#ff7379,#e03a46 68%,#c32a33);
+  box-shadow:inset 0 1px 1px #ffcccb,inset 0 -2px 2px #890e1e,0 0 0 4px #080e16,0 2px 0 4px #ffffff24;
+}
+.studio #talk.active #studioSwitch:before {background:white;border-radius:2px;width:8px;height:8px}
+.studio #action {margin:23px 12px 0;font-size:21px;letter-spacing:.4px;text-shadow:0 1px 2px #0007}
+.studio #result {margin:14px 18px 0;color:#bdcad9;line-height:1.55}
+.studio #action:not([hidden]) + #result {margin-top:7px}
+.studio #result.error {color:#ff9fa5}
+.studio #offerSecure {color:#79d5ff}
+.studio #pairAgain {margin:14px 20px 0}
+#pairSteps {
+  display:flex;list-style:none;justify-content:center;align-items:center;
+  margin:18px 8px 0;padding:0;font-size:14px;font-weight:500;color:#e7edf6;
+}
+#pairSteps li+li:before {
+  content:"";display:inline-block;width:6px;height:6px;transform:rotate(45deg);
+  border:solid #788da3;border-width:1.5px 1.5px 0 0;margin:0 14px 2px 11px;
+}
+#pairSteps li:last-child {color:#78dcff}
+[data-voice-pages] .controls {
+  box-shadow:inset 0 1px #ffffff17,0 1px 2px #0005;border:1px solid #0f151c;
+  background:linear-gradient(165deg,#2b333e,#1c232d);
+}
+[data-voice-pages] .controls input[type=checkbox] {box-shadow:inset 0 2px 4px #0007,0 1px #ffffff23}
+[data-voice-pages] .controls input:checked {background:#148fda}
+[data-voice-pages] .controls input[type=checkbox]:before {
+  background:linear-gradient(#fff,#c9d3dd);box-shadow:inset 0 1px #fff,0 1px 4px #0006;
+}
+[data-voice-pages] #gain {accent-color:#43c1ff}
+@supports selector(input::-webkit-slider-thumb) {
+  [data-voice-pages] #gain {
+    -webkit-appearance:none;cursor:pointer;
+    background:repeating-linear-gradient(90deg,#7c899970 0 1px,transparent 1px 5%) center bottom / calc(100% - 24px) 4px no-repeat;
+  }
+  [data-voice-pages] #gain::-webkit-slider-runnable-track {
+    height:8px;border-radius:6px;box-shadow:inset 0 2px 3px #000b,0 1px #ffffff27;
+    background:linear-gradient(90deg,#25bbea,#58dcff) left center / var(--level,43.33%) 100% no-repeat,#0d151d;
+  }
+  [data-voice-pages] #gain::-webkit-slider-thumb {
+    -webkit-appearance:none;width:24px;height:24px;border-radius:50%;margin-top:-8px;
+    border:1px solid #101721;box-shadow:inset 0 1px #fff,0 2px 4px #000a;
+    background:radial-gradient(circle,#2d3d4d 11%,transparent 15%),
+      conic-gradient(#8b9caf,#f4f8ff,#9cabb9,#f5f9ff,#8b9caf,#dce4ea,#8398aa,#eef7ff,#8b9caf);
+  }
+}
+@media(max-width:370px) {
+  .studio #wave i{width:2px}#pairSteps{font-size:13px}
+  #pairSteps li+li:before{margin:0 10px 2px 7px}
+  [data-voice-pages] h1 {font-size:20px}
+}
+@media(max-height:540px) {
+  [data-voice-pages] main {padding-top:10px}
+  [data-voice-pages] header {margin-bottom:10px}
+  #stage.studio {--size:clamp(115px,39vh,183px);margin-top:10px}
+  .studio #action {margin-top:16px}
+}

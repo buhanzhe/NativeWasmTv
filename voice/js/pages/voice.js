@@ -37,12 +37,25 @@
   }
   function label(text) {
     $("action").textContent = text;
+    $("studioSwitch").textContent = text;
     talk.setAttribute("aria-label", text);
+  }
+  function studio(state) {
+    $("stage").className = state ? "studio" : "";
+    $("stage").setAttribute("data-mic", state);
+    if (!state) return;
+    const image = $("studioMic");
+    if (!image.src) {
+      image.onerror = () => { image.hidden = true; };
+      image.src = (hosted ? "./" : "/") + "css/studio-mic.webp";
+    }
   }
   function reset() {
     const enabled = mic ? direct && !!window.WebSocket && (!localOnly || link.local && !triedLocal) : available;
     talk.classList.remove("active");
     talk.disabled = !enabled || busy && !mic || (hosted && usedGrant && !live);
+    studio(!mic || !enabled ? "" : talk.disabled ? "ended" : "ready");
+    $("action").hidden = mic && !talk.disabled;
     $("progress").hidden = mic || !busy;
     $("stage").setAttribute("aria-busy", String(!mic && busy));
     $("engineRow").hidden = mic || !direct || localOnly;
@@ -86,7 +99,7 @@
       message(localOnly ? "" : "请使用支持麦克风的浏览器打开");
     } else if (mic) {
       label("开启话筒");
-      message(hosted ? "请在两分钟内开启话筒，并允许麦克风和本地网络访问。" : "点按后，电视会播放你的声音");
+      message(hosted ? "请在两分钟内开启，允许麦克风和本地网络访问。" : "点按后，电视会播放你的声音");
     } else if (busy) {
       label("正在准备离线语音");
       message(loadText);
@@ -347,6 +360,7 @@
       if (type === "ready") {
         clearTimeout(s.timer);
         s.streaming = true;
+        studio("live");
         label("关闭话筒");
         message("正在传音");
         const ping = () => {
@@ -630,7 +644,10 @@
   };
   $("manual").onsubmit = e => { e.preventDefault(); command(e.target.elements[0].value); };
   $("examples").onclick = e => { if (e.target.tagName === "BUTTON") command(e.target.textContent); };
-  $("gain").oninput = e => { $("volume").textContent = e.target.value + "%"; };
+  $("gain").oninput = e => {
+    $("volume").textContent = e.target.value + "%";
+    if (hosted) e.target.style.setProperty("--level", (100 * e.target.value / e.target.max) + "%");
+  };
   vocal.onchange = () => {
     if (live && live.streaming && live.socket.readyState === 1) live.socket.send("vocal:" + (vocal.checked ? "1" : "0"));
   };
@@ -655,8 +672,10 @@
     $("back").hidden = !link.remote;
     $("channel").textContent = link.remote || "未配对";
     if (!link.remote) {
-      $("action").textContent = "请从电视管理页打开";
-      return message("在同一 Wi-Fi 下选择「语音遥控」中的「K 歌话筒」重新配对。");
+      studio("unpaired");
+      label("请从电视管理页打开");
+      $("pairSteps").hidden = false;
+      return message("手机和电视连接同一 Wi-Fi 后，依次选择");
     }
     $("pairAgain").href = $("back").href = "http://" + link.remote + "/pages/voice.html#mic";
     $("back").setAttribute("aria-label", "返回电视本机话筒");
