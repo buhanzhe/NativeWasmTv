@@ -7143,7 +7143,8 @@ public final class MainActivity extends Activity implements TvUiPlugin.Listener,
                 for (int index = 0; index < savedUrls.length(); index++) {
                     String url = savedUrls.optString(index, "").trim();
                     if (url.length() > 0) {
-                        urls.add(url);
+                        urls.add("卫视频道".equals(groupTitle) && "云南卫视".equals(name)
+                                ? ChannelCatalog.currentBuiltInUrl(url) : url);
                     }
                 }
             }

@@ -201,6 +201,12 @@ final class ChannelCatalog {
         };
     }
 
+    // Keep cold-start rows and existing built-in snapshots aligned with the bundled M3U.
+    static String currentBuiltInUrl(String url) {
+        return "webview://https://yangshipin.cn/tv/home?pid=600190402".equals(url)
+                ? "webview://https://www.yangshipin.cn/tv/home?pid=600190402" : url;
+    }
+
     private static Channel[] startupChannels(Channel[] resolverChannels) {
         Channel[] result = new Channel[resolverChannels.length];
         for (int index = 0; index < resolverChannels.length; index++) {
@@ -209,8 +215,8 @@ final class ChannelCatalog {
                     && channel.yangshipinPid.length() > 0;
             String[] urls;
             if (hasYangshipin) {
-                String preferred = "webview://https://yangshipin.cn/tv/home?pid="
-                        + channel.yangshipinPid;
+                String preferred = currentBuiltInUrl("webview://https://yangshipin.cn/tv/home?pid="
+                        + channel.yangshipinPid);
                 urls = channel.url == null ? new String[] { preferred }
                         : new String[] { preferred, channel.url };
             } else {

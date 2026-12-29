@@ -128,7 +128,11 @@ final class ChannelCatalogStore extends SQLiteOpenHelper {
                     channel = new ChannelBuilder(cursor);
                 }
                 if (channel != null && !cursor.isNull(13)) {
-                    channel.urls.add(cursor.getString(13));
+                    String url = cursor.getString(13);
+                    if (group != null && (group.sourceId == null || group.sourceId.isEmpty())) {
+                        url = ChannelCatalog.currentBuiltInUrl(url);
+                    }
+                    channel.urls.add(url);
                 }
             }
             if (group != null) {
