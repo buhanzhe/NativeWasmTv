@@ -47,7 +47,7 @@
     const image = $("studioMic");
     if (!image.src) {
       image.onerror = () => { image.hidden = true; };
-      image.src = (hosted ? "./" : "/") + "css/studio-mic.webp";
+      image.src = (hosted ? "./" : "/") + "css/studio-mic.webp?v=condenser1";
     }
   }
   function reset() {
@@ -74,7 +74,7 @@
     $("micMode").setAttribute("aria-pressed", String(mic));
     $("commands").hidden = mic;
     $("stage").hidden = !enabled && localOnly;
-    $("karaoke").hidden = !mic || !enabled;
+    $("karaoke").hidden = !mic || !enabled || hosted && usedGrant && !live;
     $("secure").hidden = !localOnly || enabled;
     $("online").hidden = !mic || !link.online || !!live || location.hash === "#mic-local";
     $("openOnline").disabled = false;
@@ -675,7 +675,7 @@
       studio("unpaired");
       label("请从电视管理页打开");
       $("pairSteps").hidden = false;
-      return message("手机和电视连接同一 Wi-Fi 后，依次选择");
+      return message("手机和电视连入同一 Wi-Fi 后，依次选择");
     }
     $("pairAgain").href = $("back").href = "http://" + link.remote + "/pages/voice.html#mic";
     $("back").setAttribute("aria-label", "返回电视本机话筒");
