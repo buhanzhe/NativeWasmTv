@@ -11,6 +11,19 @@ final class CmgTsStream {
         byte[] decode(byte[] packets, int videoPid) throws IOException;
     }
     interface Sink { void append(byte[] packets) throws IOException; }
+
+    // Some CMG playlists (e.g. Xinjiang) restart video CC at zero every
+    // segment. Without this TS flag the demuxer marks the previous picture
+    // corrupt and MediaCodec flushes all pending frames. Never insert bytes
+    // or change PTS, PCR, TEI, continuation packets or subsequent PES units.
+    private static void markSegmentStart(byte[] ts, int i) {
+        if ((ts[i + 1] & 0xc0) != 0x40 || ts[i + 3] != 0x30) return;
+        int size = ts[i + 4] & 255;
+        if (size < 1 || size > 179) return;
+        int p = i + 5 + size;
+        if (ts[p] == 0 && ts[p + 1] == 0 && ts[p + 2] == 1 && (ts[p + 3] & 0xf0) == 0xe0)
+            ts[i + 5] |= (byte)0x80;
+    }
     private final Decoder decoder;
     private final int maxUnitBytes;
     private final boolean normalizeContinuity;
@@ -73,6 +86,7 @@ final class CmgTsStream {
         for (int i = 0; normalizeContinuity && i + 188 <= body.length; i += 188) {
             int pid = ((body[i + 1] & 31) << 8) | (body[i + 2] & 255);
             if (pid != videoPid) continue;
+            if (videoCounter < 0) markSegmentStart(body, i);
             boolean payload = (body[i + 3] & 0x10) != 0;
             int cc = body[i + 3] & 15;
             if ((body[i + 3] & 0x20) != 0 && (body[i + 4] & 255) > 0 && (body[i + 5] & 0x80) != 0)

@@ -21,6 +21,25 @@ public class ProgressiveCheck {
   CmgTsStream.Decoder identity=new CmgTsStream.Decoder(){public int videoPid(byte[] p){return p.length>=376?256:-1;}public byte[] decode(byte[] p,int pid){return p;}};
   new CmgTsStream(identity,8192,false).copy(new ByteArrayInputStream(source),untouched::write);
   check(Arrays.equals(source,untouched.toByteArray()));
+  // A new independent CMG segment may restart video CC at zero. Only set
+  // discontinuity_indicator on that PES. Preserve PCR and every payload byte.
+  byte[] first=packet(256,true,0);
+  first[3]=0x30;first[4]=7;first[5]=0x50;
+  first[12]=first[13]=0;first[14]=1;first[15]=(byte)0xe0;
+  for(int mode=0;mode<8;mode++){
+   byte[] a=first.clone(),later=first.clone();later[3]=0x31;
+   if(mode==1){a[3]=0x36;later[3]=0x37;}
+   if(mode==2)a[1]|=(byte)0x80;
+   if(mode==3)a[4]=0;
+   if(mode==4)a[4]=(byte)180;
+   if(mode==5)a[15]=(byte)0xc0;
+   if(mode==6)a[3]=0x10;
+   byte[] input=join(packet(0,true,0),packet(100,true,0),a,packet(257,true,0),later);
+   byte[] expected=input.clone();if(mode==0)expected[376+5]|=(byte)0x80;
+   ByteArrayOutputStream result=new ByteArrayOutputStream();
+   new CmgTsStream(identity,8192,mode!=7).copy(new ByteArrayInputStream(input),result::write);
+   check(Arrays.equals(expected,result.toByteArray()));
+  }
   for(int chunk:new int[]{1,7,187,188,4096}){
    ProgressiveMediaBuffer b=new ProgressiveMediaBuffer(10000);List<Integer> sizes=new ArrayList<>();
    InputStream fragmented=new ByteArrayInputStream(source){public synchronized int read(byte[] p,int o,int l){return super.read(p,o,Math.min(chunk,l));}};
